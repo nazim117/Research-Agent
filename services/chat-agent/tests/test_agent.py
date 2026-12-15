@@ -245,3 +245,43 @@ async def test_production_tools_scope_search_to_the_project():
     assert [t.name for t in agent.production_tools(deps, "proj-1", web=True)] == [
         "search_documents", "web_search",
     ]
+
+
+# ─── POST /research ───────────────────────────────────────────────────────────
+
+async def test_research_route_end_to_end():
+    from unittest.mock import AsyncMock, patch
+
+    from httpx import ASGITransport, AsyncClient
+
+    import main
+
+    seen = []
+
+    async def fake_retrieve(project_id, query, k, vstore, score_threshold=None, exclude_sources=None):
+        seen.append((project_id, query))
+        return [Chunk(0.9, "plan.md", 0, "Launch is in March.")]
+
+    llm = scripted(tool_call("launch"), answer("March [1]."))
+    with (
+        patch.object(main.settings, "research_max_steps", 4),
+        patch.object(main.settings, "research_max_tokens", 0),
+        patch.object(main.settings, "llm_input_price_per_million", 0.0),
+        patch.object(main.settings, "llm_output_price_per_million", 0.0),
+        patch("main._require_project", new_callable=AsyncMock),
+        patch("main.rag.retrieve", side_effect=fake_retrieve),
+        patch("main.document_state_store.get_disabled_sources", new_callable=AsyncMock, return_value=set()),
+        patch("main.chat_with_usage", side_effect=llm),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://test") as client:
+            resp = await client.post("/research", json={"project_id": "p1", "message": QUESTION, "max_steps": 10})
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["answer"] == "March [1]." and body["stop_reason"] == "answered"
+    assert body["citations"] == [{"ref": 1, "source": "plan.md", "chunk_index": 0}]
+    assert [s["tool"] for s in body["steps"]] == ["search_documents", None]
+    assert body["total_tokens"] == 240 and body["cost_usd"] is None
+    assert seen == [("p1", "launch")]
+    assert "4 steps" in llm.calls[0][0]["content"], "max_steps is capped by the setting"
+    assert "web_search" not in llm.calls[0][0]["content"], "web is off unless requested"

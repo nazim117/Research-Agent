@@ -55,6 +55,21 @@ class Settings(BaseSettings):
     # turns an empty reply into a timeout.  Applies to both backends.
     llm_timeout_s: float = 120.0
 
+    # Prices in USD per million tokens, for the /research agent's dollar
+    # budget and cost report.  0 = unknown (the default): cost is reported as
+    # null and only the token budget applies.  Set them to your provider's
+    # current list prices.
+    llm_input_price_per_million: float = 0.0
+    llm_output_price_per_million: float = 0.0
+
+    # /research agent limits (see agent.py).  research_max_steps caps the LLM
+    # calls per question; research_max_tokens is a token budget across all of
+    # them (0 = off); research_max_cost_usd is a dollar budget, applied only
+    # when the prices above are set (0 = off).
+    research_max_steps: int = 6
+    research_max_tokens: int = 60_000
+    research_max_cost_usd: float = 0.0
+
     # Path to the SQLite database file.  In Docker this is usually a mounted volume
     # (e.g. /data/chat.db) so the data survives container restarts.
     sqlite_path: str = "chat.db"
