@@ -3,22 +3,26 @@
 # This file does three things:
 #   1. Defines the app lifespan (startup / shutdown hooks + schema checks).
 #   2. Declares the Pydantic request/response models for the endpoints.
-#   3. Registers the route handlers: /health, /projects (CRUD), /chat,
-#      /ingest, /memory/search.
+#   3. Registers the route handlers: /health, /config, /models, /projects
+#      (plus per-project decisions, action items, risks, sources, history,
+#      briefing, standup, flashcards), /ingest/*, /chat, /memory/search.
 #
-# Data flow for POST /chat:
-#   config → projects (validate) → memory (SQLite, scoped by project_id)
-#          → embeddings (Ollama) → vectors (Qdrant, filtered by project_id)
-#          → rag (document retrieval, scoped by project_id) → llm (DeepSeek)
+# Route handlers stay thin; business logic lives in per-concern modules.
+# POST /chat is a wrapper around chat_pipeline.run_chat:
+#   retrieve (history, memory, docs, web) → build_prompt (pure)
+#          → generate (LLM) → save (SQLite + Qdrant memory)
+# Every read and write is scoped by project_id.
 #
-# Each module has one responsibility:
-#   config.py     — read env vars once at startup
-#   projects.py   — SQLite project store
-#   memory.py     — SQLite conversation store (recent history, per project)
-#   embeddings.py — turn text into a 768-float vector via Ollama
-#   vectors.py    — store and search vectors in Qdrant, always filtered by project_id
-#   rag.py        — chunk + ingest documents; retrieve relevant chunks (per project)
-#   llm.py        — send a message list to the configured LLM backend, get a reply
+# Main modules:
+#   config.py        — read env vars once at startup
+#   projects.py      — SQLite project store
+#   memory.py        — SQLite conversation store (recent history, per project)
+#   embeddings.py    — turn text into a 768-float vector via the TEI service
+#   vectors.py       — store and search vectors in Qdrant, always filtered by project_id
+#   rag.py           — chunk + ingest documents; retrieve relevant chunks (per project)
+#   chat_pipeline.py — the /chat steps, with I/O injected through ChatDeps
+#   llm.py           — send a message list to the configured LLM backend, get a reply
+
 
 import logging
 import os

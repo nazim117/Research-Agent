@@ -110,23 +110,42 @@ Documents have no id of their own: a document is identified by its `source`
 label within a project. `document_state.py` records which sources a user has
 toggled off so RAG retrieval skips them without deleting chunks.
 
-### Request flow for `POST /chat` (`main.py`)
+### Request flow for `POST /chat` (`chat_pipeline.py`)
 
-1. Load recent history from SQLite (`memory.py`), scoped by `project_id` + `session_id`.
-2. Embed the user message (`embeddings.py`, via the bundled TEI service at
-   `EMBEDDINGS_BASE_URL` — not Ollama) and search Qdrant `conversations`
-   (memory) and `documents` (RAG), both filtered by `project_id`.
-3. If the request has `web_search: true` (a UI toggle — the LLM never decides
-   this itself), call mcp-server's `web_search` tool and fold results into the
-   prompt as another citation-numbered context block, same mechanism as doc
-   chunks. Degrades gracefully (a note in the prompt, not a 500) if the search
-   backend is unreachable.
-4. Build the prompt (doc chunks → web results → memory hits → recent history →
-   user message) and call the configured LLM backend (`llm.py`: `ollama` or
-   `openai_compatible`, fixed by `LLM_PROVIDER` at deploy time —
-   `openai_compatible` covers OpenAI, Claude via Anthropic's OpenAI-compatible
-   endpoint, Grok, Groq, DeepSeek, GitHub Models, etc., distinguished only by
-   `OPENAI_BASE_URL`).
+`main.post_chat` only validates the project, builds a `ChatDeps` from
+`main`'s module globals *per request* (so tests patching `main.embed`,
+`main.store`, `main.vstore`, `main._mcp`, `main.chat_with_usage`,
+`main.rag.retrieve`, … still take effect) and calls `chat_pipeline.run_chat`,
+which runs four steps an eval harness or agent loop can also call alone:
+
+1. **`retrieve`** (reads only): recent history from SQLite (`memory.py`, last
+   6 messages), embed the user message (`embeddings.py`, via the bundled TEI
+   service at `EMBEDDINGS_BASE_URL` — not Ollama), search Qdrant
+   `conversations` (memory), then `deps.retriever` (default
+   `rag.DenseRetriever`, top `RAG_TOP_K`) over `documents` minus
+   disabled sources — all filtered by `project_id`. If the request has
+   `web_search: true` (a UI toggle — the LLM never decides this itself), call
+   mcp-server's `web_search` tool; an `MCPError` degrades to a note in the
+   prompt, not a 500.
+2. **`build_prompt`** (pure, no I/O): refusal filtering, memory-hit and
+   chunk dedup, citation numbering, and all system-message text. Order: doc
+   chunks → web results → memory hits → recent history → user message. Doc
+   chunks and web results share one `[N]` numbering.
+3. **`generate`**: `llm.chat_with_usage` → `LLMResult(text, usage)`. Backend
+   is `ollama` or `openai_compatible`, fixed by `LLM_PROVIDER` at deploy time
+   (`openai_compatible` covers OpenAI, Claude via Anthropic's
+   OpenAI-compatible endpoint, Grok, Groq, DeepSeek, GitHub Models, etc.,
+   distinguished only by `OPENAI_BASE_URL`). `llm.chat` is a text-only wrapper
+   for the other callers.
+4. **`save`**: the only step that writes memory — user message + vector, then
+   reply + vector. It runs after the LLM call, so a failed call persists
+   nothing.
+
+`tests/test_chat_golden.py` snapshots the exact prompt, response and I/O call
+order of one rich turn (`tests/fixtures/chat_golden.json`). If you change
+`/chat` behaviour on purpose, rerun it with `UPDATE_GOLDEN=1` and review the
+snapshot diff. The fixture is force-added because `.gitignore` ignores
+`*.json`.
 
 ### Ingestion pipelines
 
@@ -146,8 +165,9 @@ toggled off so RAG retrieval skips them without deleting chunks.
 
 `main.py` is route wiring only — business logic lives in per-concern modules:
 `projects.py`, `memory.py` (conversation history), `vectors.py` (Qdrant wrapper
-+ project filtering), `embeddings.py`, `rag.py` (chunk/ingest/retrieve),
-`llm.py` (provider dispatch), `transcript.py`, `flashcards.py`,
++ project filtering), `embeddings.py`, `rag.py` (chunk/ingest/retrieve, plus
+the swappable `Chunker` / `Retriever` protocols), `chat_pipeline.py` (the
+`/chat` steps above), `llm.py` (provider dispatch), `transcript.py`, `flashcards.py`,
 `document_state.py`, `briefing.py` / `standup.py` (LLM-generated summaries),
 `extractors.py`, `ollama_models.py`, `env_config.py`, `health.py`,
 `mcp_client.py` (the only HTTP client that talks to mcp-server).
