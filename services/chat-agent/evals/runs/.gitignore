@@ -1,0 +1,4 @@
+# Run results are local; *.json is already ignored repo-wide, this keeps any
+# other output out of git too.
+*
+!.gitignore

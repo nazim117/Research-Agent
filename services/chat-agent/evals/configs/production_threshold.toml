@@ -1,0 +1,6 @@
+# The baseline plus the production cutoff (RAG_SCORE_THRESHOLD=0.5): shows how
+# many relevant chunks the threshold throws away.
+chunk_size = 500
+chunk_overlap = 50
+top_k = 3
+score_threshold = 0.5

@@ -1,0 +1,5 @@
+# Larger chunks: each carries more context, but more unrelated text dilutes
+# the embedding and fills the prompt.
+chunk_size = 1000
+chunk_overlap = 100
+top_k = 3
