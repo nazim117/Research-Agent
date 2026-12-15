@@ -1,0 +1,323 @@
+# Unit tests for the eval harness (evals/): dataset validation, passage
+# matching, recall@k / MRR, judge parsing, and one full runner pass against
+# in-memory fakes, so no Qdrant, embeddings service or LLM is needed.
+
+import json
+import math
+import re
+import zlib
+from pathlib import Path
+
+import pytest
+
+import rag
+from evals import metrics
+from evals.dataset import (
+    Dataset,
+    DatasetError,
+    Document,
+    ExpectedPassage,
+    Question,
+    load_dataset,
+    normalize,
+    validate,
+)
+from evals.report import compare
+from evals.run_config import DEFAULT_DATASET, RunConfig, load_config
+from evals.runner import RunnerDeps, run_eval, save_run
+from llm import LLMResult, TokenUsage
+from vectors import Hit
+
+# ─── dataset ──────────────────────────────────────────────────────────────────
+
+def test_starter_dataset_is_valid():
+    ds = load_dataset(DEFAULT_DATASET)
+    assert len(ds.questions) >= 10
+    assert any(not q.answerable for q in ds.questions), "keep an unanswerable question"
+
+
+def test_normalize_ignores_case_and_line_breaks():
+    assert normalize("  Hello\n  WORLD\t!") == "hello world !"
+
+
+def _ds(passage_text: str, source: str = "a.md") -> Dataset:
+    return Dataset(
+        name="t",
+        documents=[Document("a.md", "The quick brown fox\njumps over the lazy dog.")],
+        questions=[Question("q1", "?", [ExpectedPassage(source, passage_text)])],
+        fingerprint="x",
+    )
+
+
+def test_validate_accepts_passage_across_a_line_break():
+    validate(_ds("brown fox jumps over"))
+
+
+def test_validate_rejects_a_typo_in_a_passage():
+    with pytest.raises(DatasetError, match="passage not found"):
+        validate(_ds("brown fax jumps"))
+
+
+def test_validate_rejects_unknown_source():
+    with pytest.raises(DatasetError, match="unknown source"):
+        validate(_ds("brown fox", source="b.md"))
+
+
+def test_fingerprint_changes_when_a_question_changes(tmp_path):
+    doc = tmp_path / "d.md"
+    doc.write_text("alpha beta gamma")
+    toml = tmp_path / "ds.toml"
+    body = (
+        '[[documents]]\nsource = "d"\npath = "d.md"\n'
+        '[[questions]]\nid = "q1"\nquestion = "{}"\n'
+        '[[questions.expected]]\nsource = "d"\ntext = "beta"\n'
+    )
+    toml.write_text(body.format("one?"))
+    a = load_dataset(toml).fingerprint
+    toml.write_text(body.format("two?"))
+    assert load_dataset(toml).fingerprint != a
+
+
+# ─── config ───────────────────────────────────────────────────────────────────
+
+def test_load_config_rejects_typos(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("chunk_sise = 200\n")
+    with pytest.raises(ValueError, match="chunk_sise"):
+        load_config(p)
+
+
+def test_load_config_names_run_after_file(tmp_path):
+    p = tmp_path / "tiny.toml"
+    p.write_text("chunk_size = 200\ntop_k = 7\n")
+    cfg = load_config(p)
+    assert (cfg.name, cfg.chunk_size, cfg.top_k, cfg.retrieve_k) == ("tiny", 200, 7, 7)
+
+
+def test_judge_requires_generate(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("judge = true\n")
+    with pytest.raises(ValueError, match="generate"):
+        load_config(p)
+
+
+# ─── matching ─────────────────────────────────────────────────────────────────
+
+PASSAGE = ExpectedPassage("a.md", "The maximum value size is 64 KB. Larger values must be split by the caller.")
+
+
+def test_chunk_containing_whole_passage_matches():
+    chunk = "Intro text.\n\nThe maximum value size is 64 KB.\nLarger values must be split by the caller.\n\n## Next"
+    assert metrics.chunk_matches(PASSAGE, "a.md", chunk)
+
+
+def test_small_chunk_inside_a_long_passage_matches():
+    # Chunk is smaller than the passage: it can never contain it, but it lies
+    # entirely inside it, so it still carries the answer.
+    assert metrics.chunk_matches(PASSAGE, "a.md", "value size is 64 KB. Larger values")
+
+
+def test_passage_split_across_two_chunks_matches_the_bigger_half():
+    text = PASSAGE.text
+    cut = int(len(text) * 0.7)
+    assert metrics.chunk_matches(PASSAGE, "a.md", "previous stuff " + text[:cut])
+    assert not metrics.chunk_matches(PASSAGE, "a.md", text[cut:] + " " + "x" * 200)
+
+
+def test_chunk_that_only_grazes_the_passage_does_not_match():
+    chunk = "Lots of unrelated text about bloom filters and benchmarks. The maximum"
+    assert not metrics.chunk_matches(PASSAGE, "a.md", chunk)
+
+
+def test_same_text_in_another_source_does_not_match():
+    assert not metrics.chunk_matches(PASSAGE, "b.md", PASSAGE.text)
+
+
+# ─── recall@k and MRR ─────────────────────────────────────────────────────────
+
+def test_recall_counts_each_passage_once():
+    # Ranks 1 and 2 both carry passage 0; passage 1 only shows up at rank 3.
+    rel = [{0}, {0}, {1}, set()]
+    assert metrics.recall_at_k(rel, 2, 1) == 0.5
+    assert metrics.recall_at_k(rel, 2, 2) == 0.5
+    assert metrics.recall_at_k(rel, 2, 3) == 1.0
+
+
+def test_recall_with_nothing_retrieved_is_zero():
+    assert metrics.recall_at_k([], 1, 3) == 0.0
+
+
+def test_recall_undefined_without_expected_passages():
+    with pytest.raises(ValueError):
+        metrics.recall_at_k([set()], 0, 1)
+
+
+@pytest.mark.parametrize(("rel", "rr"), [
+    ([{0}, set()], 1.0),
+    ([set(), set(), {0}], 1 / 3),
+    ([set(), set()], 0.0),
+])
+def test_reciprocal_rank(rel, rr):
+    assert metrics.reciprocal_rank(rel) == pytest.approx(rr)
+
+
+def test_cost_uses_separate_input_and_output_prices():
+    usage = TokenUsage(prompt_tokens=1_000_000, completion_tokens=500_000, total_tokens=1_500_000)
+    assert metrics.cost_usd(usage, 3.0, 15.0) == pytest.approx(3.0 + 7.5)
+
+
+# ─── judge ────────────────────────────────────────────────────────────────────
+
+def test_parse_judge_reply_tolerates_fences_and_prose():
+    reply = 'Sure!\n```json\n{"claims": [{"claim": "x", "supported": true}, {"claim": "y", "supported": false}]}\n```'
+    assert [c["supported"] for c in metrics.parse_judge_reply(reply)] == [True, False]
+
+
+async def test_judge_scores_supported_fraction():
+    async def llm(_messages):
+        return LLMResult(
+            '{"claims": [{"claim": "a", "supported": true}, {"claim": "b", "supported": false}]}',
+            TokenUsage(10, 5, 15),
+        )
+    f = await metrics.judge_faithfulness(llm, ["ctx"], "answer")
+    assert (f.score, f.supported, f.total, f.usage.total_tokens) == (0.5, 1, 2, 15)
+
+
+async def test_judge_with_no_claims_is_faithful():
+    async def llm(_messages):
+        return LLMResult('{"claims": []}')
+    assert (await metrics.judge_faithfulness(llm, ["ctx"], "The documents don't say.")).score == 1.0
+
+
+async def test_unparseable_judge_reply_is_recorded_not_raised():
+    async def llm(_messages):
+        return LLMResult("I think it is mostly fine.")
+    f = await metrics.judge_faithfulness(llm, ["ctx"], "answer")
+    assert f.score is None and f.error
+
+
+# ─── runner, end to end with fakes ────────────────────────────────────────────
+
+def _bow_embed(text: str, dim: int = 256) -> list[float]:
+    """Bag-of-words embedding: deterministic and good enough to rank keyword matches."""
+    vec = [0.0] * dim
+    for w in re.findall(r"[a-z0-9]+", text.lower()):
+        vec[zlib.crc32(w.encode()) % dim] += 1.0
+    n = math.sqrt(sum(v * v for v in vec)) or 1.0
+    return [v / n for v in vec]
+
+
+class FakeVectorStore:
+    """In-memory stand-in for vectors.VectorStore (only what the runner uses)."""
+
+    def __init__(self):
+        self.points: list[tuple[str, str, list[float], dict]] = []
+
+    async def upsert(self, collection, project_id, vector, payload, id=None):
+        self.points.append((collection, project_id, vector, {**payload, "project_id": project_id}))
+
+    async def search(self, collection, project_id, vector, k=5, score_threshold=None, exclude_sources=None):
+        scored = [
+            (sum(a * b for a, b in zip(vector, v, strict=True)), p)
+            for c, pid, v, p in self.points
+            if c == collection and pid == project_id
+        ]
+        scored.sort(key=lambda t: t[0], reverse=True)
+        return [Hit(s, "", "", "", p) for s, p in scored[:k]
+                if score_threshold is None or s >= score_threshold]
+
+    async def delete_by_project(self, collection, project_id):
+        self.points = [pt for pt in self.points if not (pt[0] == collection and pt[1] == project_id)]
+
+
+TINY = Dataset(
+    name="tiny",
+    documents=[
+        Document("cats.md", "Cats sleep for about sixteen hours a day. " * 3),
+        Document("dogs.md", "Dogs need a walk at least twice every day. " * 3),
+    ],
+    questions=[
+        Question("q1", "How long do cats sleep?", [ExpectedPassage("cats.md", "Cats sleep for about sixteen hours a day.")]),
+        Question("q2", "How often do dogs need a walk?", [ExpectedPassage("dogs.md", "Dogs need a walk at least twice every day.")]),
+        Question("q3", "What do parrots eat?", []),
+    ],
+    fingerprint="tiny",
+)
+
+
+@pytest.fixture
+def fake_embed(monkeypatch):
+    async def embed(text):
+        return _bow_embed(text)
+    monkeypatch.setattr(rag, "embed", embed)
+
+
+async def test_run_eval_retrieval_only(fake_embed):
+    vstore = FakeVectorStore()
+
+    async def no_llm(_):
+        raise AssertionError("retrieval-only runs must not call the LLM")
+
+    cfg = RunConfig(name="t", chunk_size=60, chunk_overlap=10, top_k=2, recall_ks=[1, 2])
+    rec = await run_eval(cfg, RunnerDeps(vstore=vstore, llm=no_llm), dataset=TINY)
+
+    s = rec["summary"]
+    assert s["recall@1"] == 1.0 and s["mrr"] == 1.0
+    assert s["answerable"] == 2 and s["questions"] == 3
+    assert "recall" not in rec["questions"][2], "unanswerable question has no recall"
+    assert vstore.points == [], "the throwaway project must be deleted"
+    assert rec["config"]["chunk_size"] == 60 and rec["dataset"]["fingerprint"] == "tiny"
+
+
+async def test_run_eval_with_generation_and_judge(fake_embed):
+    calls: list[list[dict]] = []
+
+    async def llm(messages):
+        calls.append(messages)
+        if "check whether an answer is supported" in messages[0]["content"]:
+            return LLMResult('{"claims": [{"claim": "c", "supported": true}]}', TokenUsage(100, 10, 110))
+        return LLMResult("They sleep sixteen hours [1].", TokenUsage(200, 20, 220))
+
+    cfg = RunConfig(
+        name="t", chunk_size=60, chunk_overlap=10, top_k=1, recall_ks=[1],
+        generate=True, judge=True, input_price_per_million=1.0, output_price_per_million=2.0,
+    )
+    rec = await run_eval(cfg, RunnerDeps(vstore=FakeVectorStore(), llm=llm), dataset=TINY)
+
+    s = rec["summary"]
+    assert s["faithfulness"] == 1.0 and s["judge_errors"] == 0
+    assert s["tokens_answer"]["total_tokens"] == 3 * 220
+    assert s["cost_answer_usd"] == pytest.approx(3 * (200 * 1.0 + 20 * 2.0) / 1e6)
+    assert s["cost_judge_usd"] == pytest.approx(3 * (100 * 1.0 + 10 * 2.0) / 1e6)
+    # The answer prompt is production's build_prompt with exactly top_k chunks
+    # and no history: one knowledge system message, then the question.
+    answer_prompt = calls[0]
+    assert [m["role"] for m in answer_prompt] == ["system", "user"]
+    assert answer_prompt[0]["content"].count("source: ") == 1
+
+
+async def test_saved_run_round_trips_into_compare(fake_embed, tmp_path):
+    async def no_llm(_):
+        raise AssertionError
+
+    recs = []
+    for size in (60, 120):
+        cfg = RunConfig(name=f"size{size}", chunk_size=size, chunk_overlap=10, recall_ks=[1])
+        recs.append(await run_eval(cfg, RunnerDeps(vstore=FakeVectorStore(), llm=no_llm), dataset=TINY))
+    paths = [save_run(r, tmp_path) for r in recs]
+    loaded = [json.loads(Path(p).read_text()) for p in paths]
+
+    table = compare(loaded, per_question=True)
+    assert "size60" in table and "size120" in table
+    assert "chunk_size" in table, "config differences are listed"
+    assert "WARNING" not in table
+
+
+async def test_judge_retries_once_after_an_unusable_reply():
+    replies = iter(["", '{"claims": [{"claim": "a", "supported": true}]}'])
+
+    async def llm(_messages):
+        return LLMResult(next(replies), TokenUsage(10, 5, 15))
+    f = await metrics.judge_faithfulness(llm, ["ctx"], "answer")
+    assert f.score == 1.0 and f.error is None
+    assert f.usage.total_tokens == 30, "both attempts are paid for, so both are counted"
