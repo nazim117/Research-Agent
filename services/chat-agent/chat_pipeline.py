@@ -8,7 +8,7 @@
 # run_chat() calls them in that order.  main.py's /chat route is a thin wrapper
 # around run_chat(); an eval harness can call the steps individually (e.g.
 # score retrieval without an LLM call, or replay prompts without writing to
-# memory), and an agent loop can reuse retrieve/build_prompt as tools.
+# memory), and the /research agent (agent.py) runs retrieve_documents as a tool.
 #
 # Everything with I/O comes in through ChatDeps, so callers (and tests) choose
 # the store, vector store, embedder, retriever, LLM and MCP client.
@@ -61,6 +61,25 @@ class ChatContext:
     query_vec: list[float] = field(default_factory=list)   # embedding of the user message
 
 
+async def retrieve_documents(deps: ChatDeps, project_id: str, query: str) -> list[Chunk]:
+    """Search this project's documents for `query`, skipping any source the
+    user has toggled off.  The document half of retrieve(), on its own so the
+    /research agent can run it as a tool with queries of its own choosing.
+    """
+    disabled_sources = await deps.document_state_store.get_disabled_sources(project_id)
+    doc_chunks = await deps.retriever.retrieve(
+        project_id, query, exclude_sources=disabled_sources,
+    )
+    logger.info(
+        "RAG[%s]: retrieved %d doc chunks for query %r: %s",
+        project_id,
+        len(doc_chunks),
+        query,
+        [(c.source, c.chunk_index) for c in doc_chunks],
+    )
+    return doc_chunks
+
+
 async def retrieve(
     deps: ChatDeps,
     project_id: str,
@@ -85,20 +104,8 @@ async def retrieve(
         score_threshold=deps.memory_threshold,
     )
 
-    # Document chunks (RAG), same project filter.  Documents the user has
-    # toggled off are excluded from retrieval.
-    disabled_sources = await deps.document_state_store.get_disabled_sources(project_id)
-    doc_chunks = await deps.retriever.retrieve(
-        project_id, message, exclude_sources=disabled_sources,
-    )
-
-    logger.info(
-        "RAG[%s]: retrieved %d doc chunks for query %r: %s",
-        project_id,
-        len(doc_chunks),
-        message,
-        [(c.source, c.chunk_index) for c in doc_chunks],
-    )
+    # Document chunks (RAG), same project filter.
+    doc_chunks = await retrieve_documents(deps, project_id, message)
 
     # Web search, only if the user explicitly turned it on for this message.
     # This is user-triggered, not model-triggered — the LLM never decides to

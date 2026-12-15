@@ -1,0 +1,247 @@
+"""Unit tests for agent.py — the /research tool loop.
+
+The LLM is a script: a list of replies handed out in order, so each test
+spells out exactly what the "model" decides at every step.
+"""
+
+import json
+
+import pytest
+from fastapi import HTTPException
+
+import agent
+from agent import AgentLimits, Source, Tool, ToolError, parse_action, run_agent
+from llm import LLMResult, TokenUsage
+from mcp_client import MCPError
+from rag import Chunk
+
+QUESTION = "When does the meadow project launch?"
+
+
+def scripted(*replies, usage=TokenUsage(100, 20, 120)):
+    """An llm(messages) that returns the replies in order and records calls."""
+    calls: list[list[dict]] = []
+    queue = list(replies)
+
+    async def llm(messages):
+        calls.append([dict(m) for m in messages])
+        reply = queue.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        if isinstance(reply, dict):
+            reply = json.dumps(reply)
+        return LLMResult(reply, usage)
+
+    llm.calls = calls
+    return llm
+
+
+def search(name="search_documents", results=None, log=None):
+    async def run(args):
+        if log is not None:
+            log.append(args)
+        q = args.get("query", "")
+        return results(q) if results else [Source("plan.md", 0, f"text about {q}")]
+    return Tool(name, f"{name} {{\"query\": \"...\"}}", run)
+
+
+def tool_call(query, tool="search_documents"):
+    return {"thought": "look it up", "tool": tool, "args": {"query": query}}
+
+
+def answer(text):
+    return {"thought": "enough", "answer": text}
+
+
+# ─── parse_action ─────────────────────────────────────────────────────────────
+
+def test_parse_action_tolerates_fences_and_prose():
+    assert parse_action('Sure.\n```json\n{"answer": "x"}\n```') == {"answer": "x"}
+
+
+def test_parse_action_skips_braces_that_are_not_json():
+    assert parse_action('Using {braces} here. {"tool": "t", "args": {}}') == {"tool": "t", "args": {}}
+
+
+def test_parse_action_rejects_no_json():
+    with pytest.raises(ValueError):
+        parse_action("I think the answer is March.")
+
+
+# ─── The loop ─────────────────────────────────────────────────────────────────
+
+async def test_answers_without_tools():
+    llm = scripted(answer("I could not find it."))
+    r = await run_agent(QUESTION, [search()], llm)
+    assert (r.answer, r.stop_reason, len(r.steps)) == ("I could not find it.", "answered", 1)
+    assert llm.calls[0][0]["role"] == "system" and "search_documents" in llm.calls[0][0]["content"]
+    assert llm.calls[0][1] == {"role": "user", "content": QUESTION}
+
+
+async def test_tool_then_answer_feeds_the_observation_back():
+    log = []
+    llm = scripted(tool_call("launch date"), answer("It launches in March [1]."))
+    r = await run_agent(QUESTION, [search(log=log)], llm)
+
+    assert r.stop_reason == "answered" and r.answer == "It launches in March [1]."
+    assert log == [{"query": "launch date"}]
+    second_call = llm.calls[1]
+    assert second_call[-2]["role"] == "assistant"            # the model's tool call
+    assert second_call[-1]["role"] == "user"                 # the observation
+    assert "[1] source: plan.md" in second_call[-1]["content"]
+    assert [c.ref for c in r.citations] == [1] and r.citations[0].source == "plan.md"
+    assert r.steps[0].tool == "search_documents" and r.steps[0].thought == "look it up"
+
+
+async def test_usage_is_summed_over_every_call_and_priced():
+    llm = scripted(tool_call("a"), answer("done"), usage=TokenUsage(1000, 100, 1100))
+    limits = AgentLimits(input_price_per_million=1.0, output_price_per_million=2.0)
+    r = await run_agent(QUESTION, [search()], llm, limits)
+    assert r.usage == TokenUsage(2000, 200, 2200)
+    assert r.cost_usd == pytest.approx((2000 * 1.0 + 200 * 2.0) / 1e6)
+
+
+async def test_cost_is_unknown_without_prices():
+    r = await run_agent(QUESTION, [search()], scripted(answer("x")))
+    assert r.cost_usd is None
+
+
+async def test_citation_numbers_are_stable_across_steps():
+    same = lambda q: [Source("plan.md", 0, "the same chunk")]
+    llm = scripted(tool_call("a"), tool_call("b"), answer("x [1]"))
+    r = await run_agent(QUESTION, [search(results=same)], llm)
+    assert len(r.citations) == 1
+    assert "[1] (already shown above)" in llm.calls[2][-1]["content"]
+
+
+async def test_step_limit_forces_an_answer_on_the_last_step():
+    llm = scripted(tool_call("a"), tool_call("b"), answer("best effort"))
+    r = await run_agent(QUESTION, [search()], llm, AgentLimits(max_steps=3))
+    assert r.stop_reason == "answered" and r.answer == "best effort"
+    assert "last step" in llm.calls[2][-1]["content"]
+    assert "last step" not in llm.calls[1][-1]["content"]
+
+
+async def test_step_limit_stops_when_the_model_ignores_it():
+    llm = scripted(tool_call("a"), tool_call("b"))
+    r = await run_agent(QUESTION, [search()], llm, AgentLimits(max_steps=2))
+    assert (r.stop_reason, r.answer, len(llm.calls)) == ("max_steps", "", 2)
+    assert r.steps[-1].error == "did not answer on the final step"
+
+
+async def test_token_budget_forces_the_final_step_early():
+    # Each call costs 120 tokens.  After call 1 (120 spent), one more call
+    # would reach 240 > 200, so call 2 must be the final one.
+    llm = scripted(tool_call("a"), answer("short"))
+    r = await run_agent(QUESTION, [search()], llm, AgentLimits(max_steps=6, max_tokens=200))
+    assert r.stop_reason == "answered" and len(llm.calls) == 2
+    assert "last step" in llm.calls[1][-1]["content"]
+
+
+async def test_token_budget_hard_stop_when_already_over():
+    llm = scripted(tool_call("a"), usage=TokenUsage(500, 100, 600))
+    r = await run_agent(QUESTION, [search()], llm, AgentLimits(max_tokens=200))
+    assert (r.stop_reason, len(llm.calls)) == ("budget", 1)
+
+
+async def test_dollar_budget_applies_when_prices_are_known():
+    limits = AgentLimits(max_tokens=0, max_cost_usd=0.001,
+                         input_price_per_million=10.0, output_price_per_million=10.0)
+    # 120 tokens * $10/M = $0.0012 per call: over budget after the first call.
+    llm = scripted(tool_call("a"))
+    r = await run_agent(QUESTION, [search()], llm, limits)
+    assert r.stop_reason == "budget"
+
+
+async def test_dollar_budget_is_ignored_without_prices():
+    limits = AgentLimits(max_tokens=0, max_cost_usd=0.000001)
+    llm = scripted(tool_call("a"), answer("x"))
+    assert (await run_agent(QUESTION, [search()], llm, limits)).stop_reason == "answered"
+
+
+async def test_malformed_reply_gets_a_correction_and_can_recover():
+    llm = scripted("The answer is probably March.", answer("March [1]"))
+    r = await run_agent(QUESTION, [search()], llm)
+    assert r.stop_reason == "answered"
+    assert r.steps[0].error == "reply was not a JSON object"
+    assert "not a JSON object" in llm.calls[1][-1]["content"]
+
+
+async def test_unknown_tool_is_reported_to_the_model():
+    llm = scripted(tool_call("x", tool="delete_everything"), answer("ok"))
+    r = await run_agent(QUESTION, [search()], llm)
+    assert r.steps[0].error == "unknown tool"
+    assert "Available tools: search_documents" in llm.calls[1][-1]["content"]
+
+
+async def test_bad_tool_args_become_an_observation():
+    llm = scripted({"tool": "search_documents", "args": {}}, answer("ok"))
+    tool = agent.document_search_tool(lambda q: pytest.fail("must not search"))
+    r = await run_agent(QUESTION, [tool], llm)
+    assert "query" in r.steps[0].error
+    assert "search_documents failed" in llm.calls[1][-1]["content"]
+
+
+async def test_llm_error_stops_the_loop_cleanly():
+    llm = scripted(tool_call("a"), HTTPException(502, "used all output tokens"))
+    r = await run_agent(QUESTION, [search()], llm)
+    assert (r.stop_reason, r.answer) == ("llm_error", "")
+    assert "502" in r.steps[-1].error
+    assert len(r.citations) == 1, "what was found before the error is kept"
+
+
+async def test_empty_search_says_so():
+    llm = scripted(tool_call("zzz"), answer("not found"))
+    await run_agent(QUESTION, [search(results=lambda q: [])], llm)
+    assert llm.calls[1][-1]["content"] == "search_documents found nothing."
+
+
+# ─── Production tools ─────────────────────────────────────────────────────────
+
+class FakeMCP:
+    def __init__(self, response=None, error=None):
+        self.response, self.error, self.calls = response, error, []
+
+    async def call(self, name, args):
+        self.calls.append((name, args))
+        if self.error:
+            raise self.error
+        return self.response
+
+
+async def test_web_search_tool_maps_results_to_sources():
+    mcp = FakeMCP({"results": [{"title": "T", "url": "https://x.test", "snippet": "S"}]})
+    found = await agent.web_search_tool(mcp).run({"query": "q"})
+    assert mcp.calls == [("web_search", {"query": "q", "limit": 5})]
+    assert found == [Source("https://x.test", 0, "T\nS")]
+
+
+async def test_web_search_mcp_error_becomes_a_tool_error():
+    tool = agent.web_search_tool(FakeMCP(error=MCPError("searxng down")))
+    with pytest.raises(ToolError, match="searxng down"):
+        await tool.run({"query": "q"})
+
+
+async def test_production_tools_scope_search_to_the_project():
+    from types import SimpleNamespace
+
+    seen = []
+
+    class Retriever:
+        async def retrieve(self, project_id, query, exclude_sources=()):
+            seen.append((project_id, query, set(exclude_sources)))
+            return [Chunk(0.9, "a.md", 2, "chunk text")]
+
+    class DocState:
+        async def get_disabled_sources(self, project_id):
+            return {"hidden.md"}
+
+    deps = SimpleNamespace(retriever=Retriever(), document_state_store=DocState(), mcp=FakeMCP())
+    tools = agent.production_tools(deps, "proj-1", web=False)
+    assert [t.name for t in tools] == ["search_documents"]
+    assert await tools[0].run({"query": "q"}) == [Source("a.md", 2, "chunk text")]
+    assert seen == [("proj-1", "q", {"hidden.md"})]
+
+    assert [t.name for t in agent.production_tools(deps, "proj-1", web=True)] == [
+        "search_documents", "web_search",
+    ]
