@@ -47,11 +47,12 @@ class Settings(BaseSettings):
     # reasoning against this cap too, so a small value can be spent entirely
     # on thinking and leave an empty reply.  The old hard-coded 1024 did
     # exactly that.  0 means "send no cap" and use the provider's own default.
+    # Applies to LLM_PROVIDER=openai_compatible; Ollama is sent no cap.
     llm_max_tokens: int = 8192
 
     # Seconds to wait for one completion.  More output (and reasoning) takes
     # longer to generate, so raising llm_max_tokens without raising this just
-    # turns an empty reply into a timeout.
+    # turns an empty reply into a timeout.  Applies to both backends.
     llm_timeout_s: float = 120.0
 
     # Path to the SQLite database file.  In Docker this is usually a mounted volume
