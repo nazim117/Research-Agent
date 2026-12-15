@@ -38,8 +38,13 @@ answers or hits `agent_max_steps` / `agent_max_tokens`. Run it next to the
 baseline to see what the loop buys and what it costs:
 
 ```bash
-python -m evals run evals/configs/baseline.toml evals/configs/agent.toml --judge --questions
+python -m evals run evals/configs/baseline.toml evals/configs/baseline_top5.toml evals/configs/agent.toml --judge --questions
 ```
+
+`baseline_top5.toml` is the control: the agent sees about 5 chunks per
+question across its searches, so compare it with plain RAG given 5 chunks,
+not only with the 3-chunk baseline. Otherwise "more context" looks like
+"the loop helped".
 
 Agent runs add these rows:
 
