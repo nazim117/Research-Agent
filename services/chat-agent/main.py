@@ -24,6 +24,8 @@
 #   llm.py           — send a message list to the configured LLM backend, get a reply
 
 
+import asyncio
+import json
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -1036,7 +1038,55 @@ async def post_research(req: ResearchRequest) -> ResearchResponse:
     saves nothing to memory, so each question is researched from scratch.
     """
     await _require_project(req.project_id)
+    result = await agent.run_agent(req.message, *_research_setup(req))
+    return _research_response(req, result)
 
+
+@app.post("/research/stream")
+async def post_research_stream(req: ResearchRequest):
+    """Same as /research, but streams the agent's progress as it happens, as
+    newline-delimited JSON (one event per line, like /models/pull):
+
+      {"type": "step_start", "step": 1, "final": false}
+      {"type": "action", "step": 1, "thought": "...", "tool": "search_documents", "args": {...}}
+      {"type": "step_done", "step": {...}}
+      ... more steps ...
+      {"type": "done", ...the same fields as the /research response...}
+
+    or {"type": "error", "detail": "..."} as the last line if the run fails.
+    The dashboard uses this to show the agent's thinking live.
+    """
+    await _require_project(req.project_id)
+    tools, llm, limits = _research_setup(req)
+    queue: asyncio.Queue[dict | None] = asyncio.Queue()
+
+    async def run() -> None:
+        try:
+            result = await agent.run_agent(req.message, tools, llm, limits, on_event=queue.put)
+            await queue.put({"type": "done", **_research_response(req, result).model_dump()})
+        except Exception as exc:  # the response has started, so report errors in-band
+            logger.exception("research stream failed")
+            await queue.put({"type": "error", "detail": str(getattr(exc, "detail", exc))})
+        finally:
+            await queue.put(None)
+
+    async def lines():
+        # The agent runs as a separate task feeding the queue, so a slow
+        # reader never blocks it.  If the client goes away (tab closed),
+        # this generator is closed and the task is cancelled: no more LLM
+        # calls are paid for an answer nobody will read.
+        task = asyncio.create_task(run())
+        try:
+            while (event := await queue.get()) is not None:
+                yield json.dumps(event) + "\n"
+        finally:
+            task.cancel()
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+
+def _research_setup(req: ResearchRequest):
+    """(tools, llm, limits) for one /research request."""
     max_steps = settings.research_max_steps
     if req.max_steps is not None:
         max_steps = min(req.max_steps, max_steps)
@@ -1048,8 +1098,10 @@ async def post_research(req: ResearchRequest) -> ResearchResponse:
         output_price_per_million=settings.llm_output_price_per_million,
     )
     tools = agent.production_tools(_chat_deps(), req.project_id, web=req.web_search)
-    result = await agent.run_agent(req.message, tools, chat_with_usage, limits)
+    return tools, chat_with_usage, limits
 
+
+def _research_response(req: ResearchRequest, result: agent.AgentResult) -> ResearchResponse:
     logger.info(
         "research[%s]: stop=%s steps=%d tokens=%d cost=%s",
         req.project_id, result.stop_reason, len(result.steps),
@@ -1062,15 +1114,7 @@ async def post_research(req: ResearchRequest) -> ResearchResponse:
             ResearchCitation(ref=c.ref, source=c.source, chunk_index=c.chunk_index)
             for c in result.citations
         ],
-        steps=[
-            ResearchStep(
-                step=s.step, thought=s.thought, tool=s.tool, args=s.args,
-                observation=s.observation, error=s.error,
-                prompt_tokens=s.usage.prompt_tokens,
-                completion_tokens=s.usage.completion_tokens,
-            )
-            for s in result.steps
-        ],
+        steps=[ResearchStep(**agent.step_to_dict(s)) for s in result.steps],
         prompt_tokens=result.usage.prompt_tokens,
         completion_tokens=result.usage.completion_tokens,
         total_tokens=result.usage.total_tokens,

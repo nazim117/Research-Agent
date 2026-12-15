@@ -50,6 +50,8 @@ from mcp_client import MCPError
 logger = logging.getLogger("uvicorn.error")
 
 LLM = Callable[[list[dict]], Awaitable[LLMResult]]
+# Progress callback: receives one event dict per milestone (see run_agent).
+OnEvent = Callable[[dict], Awaitable[None]]
 
 # How much of a tool result the step trace keeps (the model sees all of it).
 _TRACE_CHARS = 500
@@ -254,9 +256,23 @@ async def run_agent(
     tools: list[Tool],
     llm: LLM,
     limits: AgentLimits | None = None,
+    on_event: OnEvent | None = None,
 ) -> AgentResult:
-    """Run the tool loop for one question.  Reads only: nothing is saved."""
+    """Run the tool loop for one question.  Reads only: nothing is saved.
+
+    on_event, if given, is awaited at each milestone so a caller can show
+    progress live (POST /research/stream does):
+      {"type": "step_start", "step": n, "final": bool}   an LLM call begins
+      {"type": "action", "step": n, "thought", "tool", "args"}   the model decided
+                                                          (tool is None for an answer)
+      {"type": "step_done", "step": {...AgentStep fields}}   the step is finished
+    """
     limits = limits or AgentLimits()
+
+    async def emit(event: dict) -> None:
+        if on_event is not None:
+            await on_event(event)
+
     by_name = {t.name: t for t in tools}
     messages: list[dict] = [
         {"role": "system", "content": system_prompt(tools, limits.max_steps)},
@@ -284,11 +300,13 @@ async def run_agent(
 
         step = AgentStep(step=n)
         steps.append(step)
+        await emit({"type": "step_start", "step": n, "final": final})
         try:
             reply = await llm(messages)
         except HTTPException as exc:
             # Timeout, provider down, or a reply eaten by the token cap.
             step.error = f"LLM error {exc.status_code}: {exc.detail}"
+            await emit(step_done_event(step))
             return result("", "llm_error")
         step.usage = reply.usage
         usage = _add(usage, reply.usage)
@@ -302,13 +320,22 @@ async def run_agent(
             action = None
         if action is not None:
             step.thought = str(action.get("thought", ""))
+            if "answer" not in action:
+                step.tool = str(action.get("tool"))
+                step.args = action.get("args") if isinstance(action.get("args"), dict) else {}
+            await emit({
+                "type": "action", "step": n, "thought": step.thought,
+                "tool": step.tool, "args": step.args,
+            })
 
         if action is not None and "answer" in action:
+            await emit(step_done_event(step))
             return result(str(action["answer"]), "answered")
 
         if final:
             # Told to answer and didn't.  Stop rather than spend more.
             step.error = "did not answer on the final step"
+            await emit(step_done_event(step))
             return result("", "budget" if force_final else "max_steps")
 
         # Work out what to tell the model next.
@@ -320,15 +347,12 @@ async def run_agent(
                 '{"thought": ..., "answer": ...}.'
             )
         elif action.get("tool") not in by_name:
-            step.tool = str(action.get("tool"))
             step.error = "unknown tool"
             observation = (
                 f"There is no tool called {action.get('tool')!r}.  "
                 f"Available tools: {', '.join(by_name)}."
             )
         else:
-            step.tool = action["tool"]
-            step.args = action.get("args") if isinstance(action.get("args"), dict) else {}
             try:
                 found = await by_name[step.tool].run(step.args)
             except ToolError as exc:
@@ -340,6 +364,7 @@ async def run_agent(
         step.observation = observation[:_TRACE_CHARS]
         messages.append({"role": "user", "content": observation})
         logger.info("research step %d: tool=%s args=%s error=%s", n, step.tool, step.args, step.error)
+        await emit(step_done_event(step))
 
         # Budget: stop now if already over, or make the next step the last if
         # one more call about the size of this one would cross the line.
@@ -349,6 +374,20 @@ async def run_agent(
             force_final = True
 
     return result("", "max_steps")  # unreachable: the last step always returns
+
+
+def step_done_event(step: AgentStep) -> dict:
+    return {"type": "step_done", "step": step_to_dict(step)}
+
+
+def step_to_dict(step: AgentStep) -> dict:
+    """An AgentStep as plain JSON (token usage flattened)."""
+    return {
+        "step": step.step, "thought": step.thought, "tool": step.tool,
+        "args": step.args, "observation": step.observation, "error": step.error,
+        "prompt_tokens": step.usage.prompt_tokens,
+        "completion_tokens": step.usage.completion_tokens,
+    }
 
 
 def _number_sources(
