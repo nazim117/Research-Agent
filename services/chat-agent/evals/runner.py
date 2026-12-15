@@ -34,6 +34,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+import agent
 import rag
 from chat_pipeline import ChatContext, build_prompt
 from config import settings
@@ -124,7 +125,9 @@ async def _run_question(cfg, q, project_id, retriever, llm, judge_llm) -> dict:
         row["recall"] = {str(k): metrics.recall_at_k(rel, len(q.expected), k) for k in cfg.recall_ks}
         row["reciprocal_rank"] = metrics.reciprocal_rank(rel)
 
-    if cfg.generate:
+    if cfg.mode == "agent":
+        await _agent_answer(cfg, q, project_id, retriever, llm, judge_llm, row)
+    elif cfg.generate:
         # Same prompt production builds, with no history or memory: only the
         # top_k retrieved chunks, exactly as /chat would see them.
         prompt_chunks = chunks[: cfg.top_k]
@@ -165,6 +168,62 @@ async def _run_question(cfg, q, project_id, retriever, llm, judge_llm) -> dict:
             }
             row["usage_judge"] = asdict(f.usage)
     return row
+
+
+async def _agent_answer(cfg, q, project_id, retriever, llm, judge_llm, row: dict) -> None:
+    """Answer with the /research loop and score it into `row`.
+
+    The agent's search tool returns top_k chunks per query, like production's
+    RAG_TOP_K, but the agent may search several times.  So it is judged
+    against every chunk it saw, and agent_recall is recall over all of them
+    together.  agent_recall is not rank-based, so it is not directly
+    comparable with recall@k; it says whether the agent ever found the
+    passages, however many searches it took.
+    """
+    async def search(query: str):
+        return (await retriever.retrieve(project_id, query))[: cfg.top_k]
+
+    limits = agent.AgentLimits(
+        max_steps=cfg.agent_max_steps,
+        max_tokens=cfg.agent_max_tokens,
+        input_price_per_million=cfg.input_price_per_million,
+        output_price_per_million=cfg.output_price_per_million,
+    )
+    t0 = time.perf_counter()
+    result = await agent.run_agent(q.question, [agent.document_search_tool(search)], llm, limits)
+    row["generation_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    row["answer"] = result.answer
+    row["reference_answer"] = q.reference_answer
+    row["usage_answer"] = asdict(result.usage)
+    row["stop_reason"] = result.stop_reason
+    row["agent_steps"] = [
+        {"tool": s.tool, "args": s.args, "error": s.error} for s in result.steps
+    ]
+    row["agent_seen"] = [{"source": c.source, "chunk_index": c.chunk_index} for c in result.citations]
+    if q.answerable:
+        seen = [metrics.RankedChunk(c.source, c.text) for c in result.citations]
+        rel = metrics.relevance(q.expected, seen)
+        row["agent_recall"] = metrics.recall_at_k(rel, len(q.expected), len(seen) or 1)
+    if result.stop_reason != "answered":
+        error = next((s.error for s in reversed(result.steps) if s.error), "")
+        row["answer_error"] = f"agent stopped ({result.stop_reason}): {error}"
+
+    if not cfg.judge:
+        return
+    if "answer_error" in row:
+        # An empty answer makes no claims, which the judge would score 1.0.
+        row["faithfulness"] = {
+            "score": None, "supported": 0, "total": 0, "claims": [],
+            "error": "no answer to judge",
+        }
+        row["usage_judge"] = asdict(TokenUsage())
+        return
+    f = await metrics.judge_faithfulness(judge_llm, [c.text for c in result.citations], result.answer)
+    row["faithfulness"] = {
+        "score": f.score, "supported": f.supported, "total": f.total,
+        "claims": f.claims, "error": f.error,
+    }
+    row["usage_judge"] = asdict(f.usage)
 
 
 def summarize(
@@ -216,6 +275,16 @@ def summarize(
         summary["cost_per_question_usd"] = (
             summary["cost_answer_usd"] / len(rows) if summary["cost_answer_usd"] is not None else None
         )
+    if cfg.mode == "agent":
+        summary["mean_steps"] = metrics.mean([len(r["agent_steps"]) for r in rows])
+        summary["mean_searches"] = metrics.mean(
+            [sum(1 for s in r["agent_steps"] if s["tool"]) for r in rows]
+        )
+        summary["agent_recall"] = metrics.mean([r["agent_recall"] for r in answerable])
+        reasons: dict[str, int] = {}
+        for r in rows:
+            reasons[r["stop_reason"]] = reasons.get(r["stop_reason"], 0) + 1
+        summary["stop_reasons"] = reasons
     if cfg.judge:
         scored = [r["faithfulness"]["score"] for r in rows if r["faithfulness"]["score"] is not None]
         judge_usage = _sum_usage(rows, "usage_judge")

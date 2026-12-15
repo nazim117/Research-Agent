@@ -61,6 +61,7 @@ rather than correctness; they need Qdrant + embeddings, and `--judge` the LLM:
 python -m evals check                                   # validate the labeled dataset
 python -m evals run evals/configs/*.toml --questions    # retrieval-only runs, compared
 python -m evals run evals/configs/baseline.toml --judge # + answers and faithfulness
+python -m evals run evals/configs/baseline.toml evals/configs/agent.toml --judge  # agent vs plain RAG
 python -m evals compare evals/runs/A.json evals/runs/B.json
 ```
 
@@ -151,6 +152,25 @@ which runs four steps an eval harness or agent loop can also call alone:
    reply + vector. It runs after the LLM call, so a failed call persists
    nothing.
 
+### The agent: `POST /research` (`agent.py`)
+
+A second answer path next to `/chat`. Instead of one retrieval and one LLM
+call, the model works in a loop: each step it replies with one JSON object,
+either `{"tool": ..., "args": {...}}` or `{"answer": ...}`. The loop runs the
+tool, sends the result back as the next message, and repeats. JSON in the
+reply rather than a provider's native tool calling, so it works with every
+backend `llm.py` supports. Tools: `search_documents`
+(`chat_pipeline.retrieve_documents`, the document half of `retrieve`, split
+out so both share it) and, when the request sets `web_search: true`,
+mcp-server's `web_search`. Limits: `RESEARCH_MAX_STEPS` (the last step is
+told to answer), `RESEARCH_MAX_TOKENS` (token budget across calls) and
+`RESEARCH_MAX_COST_USD` (only with `LLM_INPUT/OUTPUT_PRICE_PER_MILLION` set).
+Budgets are checked after each call, and the final step is forced early when
+one more call of the same size would cross the budget. `/research` is
+stateless: it reads no history and saves nothing. Tools are passed into
+`run_agent`, so the eval harness runs the same loop on its own throwaway
+project (`mode = "agent"` in an eval config).
+
 `tests/test_chat_golden.py` snapshots the exact prompt, response and I/O call
 order of one rich turn (`tests/fixtures/chat_golden.json`). If you change
 `/chat` behaviour on purpose, rerun it with `UPDATE_GOLDEN=1` and review the
@@ -177,7 +197,8 @@ snapshot diff. The fixture is force-added because `.gitignore` ignores
 `projects.py`, `memory.py` (conversation history), `vectors.py` (Qdrant wrapper
 + project filtering), `embeddings.py`, `rag.py` (chunk/ingest/retrieve, plus
 the swappable `Chunker` / `Retriever` protocols), `chat_pipeline.py` (the
-`/chat` steps above), `llm.py` (provider dispatch), `transcript.py`, `flashcards.py`,
+`/chat` steps above), `agent.py` (the `/research` loop), `llm.py` (provider
+dispatch, plus the `LLM_MAX_TOKENS` / `LLM_TIMEOUT_S` limits), `transcript.py`, `flashcards.py`,
 `document_state.py`, `briefing.py` / `standup.py` (LLM-generated summaries),
 `extractors.py`, `ollama_models.py`, `env_config.py`, `health.py`,
 `mcp_client.py` (the only HTTP client that talks to mcp-server).

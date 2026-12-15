@@ -383,3 +383,51 @@ async def test_failed_answer_is_recorded_and_the_run_continues(fake_embed):
     s = rec["summary"]
     assert s["answer_errors"] == 1 and s["judge_errors"] == 1
     assert s["faithfulness"] == 1.0, "the other two questions are still scored"
+
+
+# ─── agent mode ───────────────────────────────────────────────────────────────
+
+def test_agent_mode_config_always_generates(tmp_path):
+    p = tmp_path / "a.toml"
+    p.write_text('mode = "agent"\n')
+    assert load_config(p).generate is True
+    p.write_text('mode = "react"\n')
+    with pytest.raises(ValueError, match="unknown mode"):
+        load_config(p)
+
+
+async def test_run_eval_agent_mode(fake_embed):
+    async def llm(messages):
+        if "check whether an answer is supported" in messages[0]["content"]:
+            return LLMResult('{"claims": [{"claim": "c", "supported": true}]}', TokenUsage(50, 5, 55))
+        question = messages[1]["content"]
+        if messages[-1]["role"] == "user" and messages[-1]["content"] == question:
+            # First step: search with a reworded query.
+            if "parrots" in question:
+                return LLMResult('{"thought": "t", "tool": "search_documents", "args": {"query": "parrot food"}}',
+                                 TokenUsage(100, 10, 110))
+            word = "cats" if "cats" in question else "dogs walk"
+            return LLMResult(json.dumps({"thought": "t", "tool": "search_documents", "args": {"query": word}}),
+                             TokenUsage(100, 10, 110))
+        if "parrots" in question:
+            return LLMResult("not json, and the final step is never reached", TokenUsage(100, 10, 110))
+        return LLMResult('{"thought": "t", "answer": "From the notes [1]."}', TokenUsage(200, 20, 220))
+
+    cfg = RunConfig(name="agent", mode="agent", generate=True, judge=True, chunk_size=60,
+                    chunk_overlap=10, top_k=1, recall_ks=[1], agent_max_steps=2,
+                    input_price_per_million=1.0, output_price_per_million=1.0)
+    rec = await run_eval(cfg, RunnerDeps(vstore=FakeVectorStore(), llm=llm), dataset=TINY)
+
+    q1, _q2, q3 = rec["questions"]
+    assert q1["stop_reason"] == "answered" and q1["answer"] == "From the notes [1]."
+    assert q1["agent_steps"][0] == {"tool": "search_documents", "args": {"query": "cats"}, "error": None}
+    assert q1["agent_recall"] == 1.0 and q1["faithfulness"]["score"] == 1.0
+    assert q1["usage_answer"]["total_tokens"] == 330, "every step is counted"
+    assert q3["stop_reason"] == "max_steps" and q3["faithfulness"]["score"] is None
+
+    s = rec["summary"]
+    assert s["stop_reasons"] == {"answered": 2, "max_steps": 1}
+    assert s["mean_steps"] == 2.0 and s["mean_searches"] == 1.0
+    assert s["agent_recall"] == 1.0 and s["answer_errors"] == 1
+    assert s["cost_answer_usd"] == pytest.approx((330 + 330 + 220) / 1e6)
+    assert "stop_reasons" in compare([rec])

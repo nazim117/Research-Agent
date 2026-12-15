@@ -1,0 +1,9 @@
+# The /research agent (agent.py) on the same retrieval settings as
+# baseline.toml, so a comparison isolates "one search" vs "searches in a loop".
+# Each agent search returns top_k chunks, like production's RAG_TOP_K.
+mode = "agent"
+chunk_size = 500
+chunk_overlap = 50
+top_k = 3
+agent_max_steps = 6
+agent_max_tokens = 60000
