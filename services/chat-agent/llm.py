@@ -18,7 +18,6 @@ from fastapi import HTTPException
 
 from config import settings
 
-
 # ─── Result types ──────────────────────────────────────────────────────────────
 
 @dataclass

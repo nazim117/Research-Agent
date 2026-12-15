@@ -4,21 +4,21 @@
 # schedule_review (SM-2) exhaustively, and the HTTP routes.
 
 import json
-import sys
 import os
-from datetime import datetime, timedelta, timezone
+import sys
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from httpx import AsyncClient, ASGITransport
+from httpx import ASGITransport, AsyncClient
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from flashcards import (
-    generate_candidates,
-    _parse_generation_json,
-    schedule_review,
     FlashcardStore,
+    _parse_generation_json,
+    generate_candidates,
+    schedule_review,
 )
 
 
@@ -106,7 +106,7 @@ class TestScheduleReview:
         assert result["ease_factor"] > 2.5
 
     def test_due_at_and_last_reviewed_at_are_set(self):
-        now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        now = datetime(2026, 1, 1, tzinfo=UTC)
         result = schedule_review(
             ease_factor=2.5, interval_days=0, repetitions=0, quality=4, now=now,
         )
@@ -265,7 +265,7 @@ async def test_generate_route_builds_full_text_and_saves_cards():
         chat_fn.return_value = json.dumps({"cards": [{"front": "Q", "back": "A"}]})
 
         from flashcards import Flashcard
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         store.save_generated = AsyncMock(return_value=[
             Flashcard(
                 id="card-1", project_id=FAKE_PROJECT_ID, source="notes.md",
@@ -303,7 +303,7 @@ async def test_generate_route_404s_when_source_has_no_chunks():
 @pytest.mark.asyncio
 async def test_review_route_applies_sm2_and_persists():
     from flashcards import Flashcard
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     card = Flashcard(
         id="card-1", project_id=FAKE_PROJECT_ID, source="notes.md",
         front="Q", back="A", ease_factor=2.5, interval_days=0,
@@ -349,7 +349,7 @@ async def test_review_route_rejects_out_of_range_quality():
 @pytest.mark.asyncio
 async def test_delete_flashcard_route():
     from flashcards import Flashcard
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     card = Flashcard(
         id="card-1", project_id=FAKE_PROJECT_ID, source="s",
         front="Q", back="A", ease_factor=2.5, interval_days=0,

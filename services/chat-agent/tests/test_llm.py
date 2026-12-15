@@ -43,12 +43,11 @@ def _openai_ok(content: str) -> MagicMock:
 async def test_ollama_returns_content():
     mock_client = AsyncMock()
     mock_client.__aenter__.return_value.post = AsyncMock(return_value=_ollama_ok("hi from ollama"))
-    with patch("llm.httpx.AsyncClient", return_value=mock_client):
-        with patch("llm.settings") as s:
-            s.llm_provider = "ollama"
-            s.ollama_base_url = "http://localhost:11434"
-            s.ollama_chat_model = "llama3"
-            result = await chat(MESSAGES)
+    with patch("llm.httpx.AsyncClient", return_value=mock_client), patch("llm.settings") as s:
+        s.llm_provider = "ollama"
+        s.ollama_base_url = "http://localhost:11434"
+        s.ollama_chat_model = "llama3"
+        result = await chat(MESSAGES)
     assert result == "hi from ollama"
 
 
@@ -58,12 +57,11 @@ async def test_ollama_502_on_non_200():
     mock_client.__aenter__.return_value.post = AsyncMock(
         return_value=_mock_response(500, {"error": "internal"})
     )
-    with patch("llm.httpx.AsyncClient", return_value=mock_client):
-        with patch("llm.settings") as s:
-            s.ollama_base_url = "http://localhost:11434"
-            s.ollama_chat_model = "llama3"
-            with pytest.raises(HTTPException) as exc:
-                await llm_module._chat_ollama(MESSAGES)
+    with patch("llm.httpx.AsyncClient", return_value=mock_client), patch("llm.settings") as s:
+        s.ollama_base_url = "http://localhost:11434"
+        s.ollama_chat_model = "llama3"
+        with pytest.raises(HTTPException) as exc:
+            await llm_module._chat_ollama(MESSAGES)
     assert exc.value.status_code == 502
 
 
@@ -75,13 +73,12 @@ async def test_openai_compatible_returns_content():
     mock_client.__aenter__.return_value.post = AsyncMock(
         return_value=_openai_ok("hi from openai-compatible")
     )
-    with patch("llm.httpx.AsyncClient", return_value=mock_client):
-        with patch("llm.settings") as s:
-            s.openai_base_url = "https://models.github.ai/inference"
-            s.openai_api_key = "ghp_test"
-            s.openai_model = "openai/gpt-4o-mini"
-            s.openai_provider_label = "GitHub Models"
-            result = await llm_module._chat_openai_compatible(MESSAGES)
+    with patch("llm.httpx.AsyncClient", return_value=mock_client), patch("llm.settings") as s:
+        s.openai_base_url = "https://models.github.ai/inference"
+        s.openai_api_key = "ghp_test"
+        s.openai_model = "openai/gpt-4o-mini"
+        s.openai_provider_label = "GitHub Models"
+        result = await llm_module._chat_openai_compatible(MESSAGES)
     # _chat_openai_compatible returns (reply, usage) tuple.
     assert result[0] == "hi from openai-compatible"
 
@@ -92,14 +89,13 @@ async def test_openai_compatible_502_on_non_200():
     mock_client.__aenter__.return_value.post = AsyncMock(
         return_value=_mock_response(401, {"error": "unauthorized"})
     )
-    with patch("llm.httpx.AsyncClient", return_value=mock_client):
-        with patch("llm.settings") as s:
-            s.openai_base_url = "https://models.github.ai/inference"
-            s.openai_api_key = "bad-key"
-            s.openai_model = "openai/gpt-4o-mini"
-            s.openai_provider_label = "GitHub Models"
-            with pytest.raises(HTTPException) as exc:
-                await llm_module._chat_openai_compatible(MESSAGES)
+    with patch("llm.httpx.AsyncClient", return_value=mock_client), patch("llm.settings") as s:
+        s.openai_base_url = "https://models.github.ai/inference"
+        s.openai_api_key = "bad-key"
+        s.openai_model = "openai/gpt-4o-mini"
+        s.openai_provider_label = "GitHub Models"
+        with pytest.raises(HTTPException) as exc:
+            await llm_module._chat_openai_compatible(MESSAGES)
     assert exc.value.status_code == 502
 
 
@@ -108,10 +104,9 @@ async def test_openai_compatible_502_on_non_200():
 @pytest.mark.asyncio
 async def test_dispatcher_routes_ollama():
     # _chat_ollama returns (reply, usage) — mock must match.
-    with patch("llm._chat_ollama", new_callable=AsyncMock, return_value=("ollama-reply", {})) as mock_fn:
-        with patch("llm.settings") as s:
-            s.llm_provider = "ollama"
-            result = await chat(MESSAGES)
+    with patch("llm._chat_ollama", new_callable=AsyncMock, return_value=("ollama-reply", {})) as mock_fn, patch("llm.settings") as s:
+        s.llm_provider = "ollama"
+        result = await chat(MESSAGES)
     mock_fn.assert_called_once_with(MESSAGES)
     assert result == "ollama-reply"
 
@@ -119,10 +114,9 @@ async def test_dispatcher_routes_ollama():
 @pytest.mark.asyncio
 async def test_dispatcher_routes_openai_compatible():
     # _chat_openai_compatible returns (reply, usage) — mock must match.
-    with patch("llm._chat_openai_compatible", new_callable=AsyncMock, return_value=("cloud-reply", {})) as mock_fn:
-        with patch("llm.settings") as s:
-            s.llm_provider = "openai_compatible"
-            result = await chat(MESSAGES)
+    with patch("llm._chat_openai_compatible", new_callable=AsyncMock, return_value=("cloud-reply", {})) as mock_fn, patch("llm.settings") as s:
+        s.llm_provider = "openai_compatible"
+        result = await chat(MESSAGES)
     mock_fn.assert_called_once_with(MESSAGES)
     assert result == "cloud-reply"
 

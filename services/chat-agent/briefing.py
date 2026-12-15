@@ -12,7 +12,7 @@
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 logger = logging.getLogger("uvicorn.error")
@@ -79,7 +79,7 @@ async def assemble_briefing(
     Runs four queries in parallel where possible, then calls the LLM
     to generate the summary text.
     """
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
 
     open_actions = await transcript_store.list_action_items(project_id, status="open")
     open_actions = open_actions[:MAX_ACTIONS]

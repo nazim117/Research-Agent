@@ -28,37 +28,46 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request as StarletteRequest
 from starlette.responses import Response as StarletteResponse
 
-from pydantic import BaseModel, Field, field_validator
-
+import briefing
 import chat_pipeline
+import env_config
+import rag
+import standup
 from config import settings
 from document_state import DocumentStateStore
-from embeddings import embed, get_model_info as get_embeddings_model_info
-import env_config
+from embeddings import embed
+from embeddings import get_model_info as get_embeddings_model_info
+from extractors import extract_file, extract_url
+from flashcards import FlashcardStore, generate_candidates, schedule_review
 from health import check_detailed_health
-from mcp_client import MCPClient, MCPError
 from llm import chat, chat_with_usage, validate_llm_config
+from mcp_client import MCPClient, MCPError
 from memory import ConversationStore
 from ollama_models import list_models, stream_pull
 from projects import SCHEMA_VERSION, Project, ProjectStore
-import rag
-from request_context import set_request_id, new_request_id
+from request_context import new_request_id, set_request_id
 from transcript import (
     TranscriptStore,
     extract_structured,
 )
-from flashcards import FlashcardStore, generate_candidates, schedule_review
 from vectors import VectorStore
-import briefing
-import standup
-from extractors import extract_file, extract_url
 
 logger = logging.getLogger("uvicorn.error")
 
