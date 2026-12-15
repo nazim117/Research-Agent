@@ -84,6 +84,7 @@ def _chunks():
 async def _run_turn():
     """Run one /chat turn with every seam faked. Returns (messages, response_json, calls)."""
     import main
+    from llm import LLMResult, TokenUsage
 
     calls: list = []
     captured_messages: list = []
@@ -121,13 +122,17 @@ async def _run_turn():
     async def fake_llm(messages):
         calls.append(["llm", len(messages)])
         captured_messages.extend(json.loads(json.dumps(messages)))
-        return "We decided to extend the cookie TTL [1]; a fix shipped upstream [3]."
+        return LLMResult(
+            text="We decided to extend the cookie TTL [1]; a fix shipped upstream [3].",
+            usage=TokenUsage(prompt_tokens=321, completion_tokens=17, total_tokens=338),
+        )
 
     with (
         patch.object(main.settings, "memory_search_k", 5),
         patch.object(main.settings, "memory_score_threshold", 0.5),
         patch.object(main.settings, "rag_score_threshold", 0.5),
         patch.object(main.settings, "qdrant_collection", "conversations"),
+        patch.object(main.settings, "rag_top_k", 3),
         patch("main._require_project", new_callable=AsyncMock),
         patch("main.store.history", side_effect=fake_history),
         patch("main.store.append", side_effect=fake_append),
@@ -137,7 +142,7 @@ async def _run_turn():
         patch("main.rag.retrieve", side_effect=fake_retrieve),
         patch("main.document_state_store.get_disabled_sources",
               new_callable=AsyncMock, return_value={"old.md"}),
-        patch("main.chat", side_effect=fake_llm),
+        patch("main.chat_with_usage", side_effect=fake_llm),
         patch("main._mcp") as mcp,
     ):
         mcp.call = AsyncMock(side_effect=fake_mcp_call)

@@ -62,13 +62,6 @@
       6
     ],
     [
-      "store.append",
-      "proj-golden",
-      "sess-golden",
-      "user",
-      "What did we decide about the login bug, and is there a fix upstream?"
-    ],
-    [
       "embed",
       "What did we decide about the login bug, and is there a fix upstream?"
     ],
@@ -95,6 +88,25 @@
       ]
     ],
     [
+      "mcp.call",
+      "web_search",
+      {
+        "query": "What did we decide about the login bug, and is there a fix upstream?",
+        "limit": 5
+      }
+    ],
+    [
+      "llm",
+      7
+    ],
+    [
+      "store.append",
+      "proj-golden",
+      "sess-golden",
+      "user",
+      "What did we decide about the login bug, and is there a fix upstream?"
+    ],
+    [
       "vstore.upsert",
       "conversations",
       "proj-golden",
@@ -107,18 +119,6 @@
         "role": "user",
         "content": "What did we decide about the login bug, and is there a fix upstream?"
       }
-    ],
-    [
-      "mcp.call",
-      "web_search",
-      {
-        "query": "What did we decide about the login bug, and is there a fix upstream?",
-        "limit": 5
-      }
-    ],
-    [
-      "llm",
-      7
     ],
     [
       "store.append",
