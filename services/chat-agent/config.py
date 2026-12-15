@@ -85,6 +85,17 @@ class Settings(BaseSettings):
     # irrelevant chunks (e.g. "what is your name" pulling in Welcome.md at score 0).
     rag_score_threshold: float = 0.5
 
+    # How many document chunks to retrieve per /chat request (before the
+    # duplicate-text filter).  More chunks = more context but a longer prompt.
+    rag_top_k: int = 3
+
+    # Ingest-time chunking: maximum characters per chunk, and how many
+    # characters each chunk repeats from the end of the previous one so a
+    # sentence split across a boundary stays findable.  Changing these only
+    # affects documents ingested afterwards — re-ingest to re-chunk old ones.
+    rag_chunk_size: int = 500
+    rag_chunk_overlap: int = 50
+
     # Same idea for conversation memory hits.
     memory_score_threshold: float = 0.5
 

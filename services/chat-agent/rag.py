@@ -32,6 +32,7 @@
 
 import logging
 from dataclasses import dataclass
+from typing import Protocol
 
 from config import settings
 from embeddings import embed
@@ -87,11 +88,38 @@ def chunk_text(text: str, size: int = 500, overlap: int = 50) -> list[str]:
     return chunks
 
 
+class Chunker(Protocol):
+    """Anything that splits a document into chunk strings for embedding.
+
+    Swap implementations (e.g. sentence- or heading-aware chunking) to compare
+    retrieval quality without touching ingest().
+    """
+
+    def chunk(self, text: str) -> list[str]: ...
+
+
+@dataclass
+class FixedSizeChunker:
+    """The default chunker: fixed-size character windows with overlap
+    (see chunk_text)."""
+    size: int = 500
+    overlap: int = 50
+
+    def chunk(self, text: str) -> list[str]:
+        return chunk_text(text, size=self.size, overlap=self.overlap)
+
+
+def default_chunker() -> FixedSizeChunker:
+    """FixedSizeChunker configured from RAG_CHUNK_SIZE / RAG_CHUNK_OVERLAP."""
+    return FixedSizeChunker(size=settings.rag_chunk_size, overlap=settings.rag_chunk_overlap)
+
+
 async def ingest(
     project_id: str,
     source: str,
     text: str,
     vstore: VectorStore,
+    chunker: Chunker | None = None,
 ) -> int:
     """Split a document into chunks, embed each one, and store them in Qdrant
     tagged with `project_id`.
@@ -105,11 +133,13 @@ async def ingest(
                     attributed back to their origin.
         text:       The full document text.
         vstore:     The VectorStore instance to write into.
+        chunker:    How to split the text.  None (default) uses
+                    default_chunker(), i.e. fixed-size chunks from settings.
 
     Returns:
         The number of chunks stored.  Useful for confirming how much was indexed.
     """
-    chunks = chunk_text(text)
+    chunks = (chunker or default_chunker()).chunk(text)
 
     for index, chunk in enumerate(chunks):
         vector = await embed(chunk)
@@ -235,3 +265,42 @@ async def retrieve(
         )
         for h in hits
     ]
+
+
+class Retriever(Protocol):
+    """Anything that returns the document chunks relevant to a query within
+    one project.  The /chat pipeline depends on this, not on retrieve(), so a
+    hybrid or reranking retriever can be swapped in for evaluation.
+    """
+
+    async def retrieve(
+        self,
+        project_id: str,
+        query: str,
+        *,
+        exclude_sources: set[str] | None = None,
+    ) -> list[Chunk]: ...
+
+
+@dataclass
+class DenseRetriever:
+    """The default retriever: embed the query and take the top-k nearest
+    chunks from Qdrant (see retrieve())."""
+    vstore: VectorStore
+    k: int = 3
+    score_threshold: float | None = None
+
+    async def retrieve(
+        self,
+        project_id: str,
+        query: str,
+        *,
+        exclude_sources: set[str] | None = None,
+    ) -> list[Chunk]:
+        # Calls the module-level retrieve() by name at call time, so tests that
+        # patch rag.retrieve still intercept it.
+        return await retrieve(
+            project_id, query, k=self.k, vstore=self.vstore,
+            score_threshold=self.score_threshold,
+            exclude_sources=exclude_sources,
+        )
