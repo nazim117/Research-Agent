@@ -1,0 +1,149 @@
+{
+  "llm_messages": [
+    {
+      "role": "system",
+      "content": "You are the project brain for a local-first personal assistant. The excerpts below were retrieved from THIS user's own knowledge base — documents ingested into this project by the user themselves. They are the authoritative source of truth for this project.\n\nRules:\n1. When the user asks about tasks, status, or content covered    by these excerpts, answer FROM these excerpts. The chunks    ARE the data — they are not pointers to an external system.\n2. Cite by reference number, e.g. [1], when you use information    from a chunk. You may also include the source label for    clarity, e.g. [1][notes.md].\n3. CRITICAL: If a chunk is present below, that information IS    available to you. Do NOT claim it is missing, has not    appeared, or that you cannot access it. Read the chunk and    answer from it.\n4. Never say 'it has not appeared in my knowledge base' or    'I cannot retrieve' when the chunk is listed below.\n5. If the excerpts truly do not contain the answer, say so    plainly.\n\n--- PROJECT KNOWLEDGE ---\n[1] source: notes.md (chunk 0)\nDecision: extend session cookie TTL to 24h.\n\n[2] source: standup.md (chunk 3)\nAlex owns the login fix; ETA Friday.\n--- END PROJECT KNOWLEDGE ---"
+    },
+    {
+      "role": "system",
+      "content": "The user turned on web search for this message. Live search results are below — cite them by reference number, e.g. [N], the same way you'd cite project knowledge.\n\n--- WEB SEARCH RESULTS ---\n[3] Auth lib 2.1 release notes — https://example.com/auth-2-1\nFixes cookie expiry handling.\n\n[4] Issue #42: login loop — https://example.com/issues/42\nClosed by PR #57.\n--- END WEB SEARCH RESULTS ---"
+    },
+    {
+      "role": "system",
+      "content": "The following messages from earlier in this conversation may be relevant to the user's current question:\n- [user]: Last week we said the cookie TTL was too short."
+    },
+    {
+      "role": "user",
+      "content": "Can you check the login bug notes?"
+    },
+    {
+      "role": "user",
+      "content": "They are in notes.md."
+    },
+    {
+      "role": "assistant",
+      "content": "Got it — notes.md says the bug is in the session cookie."
+    },
+    {
+      "role": "user",
+      "content": "What did we decide about the login bug, and is there a fix upstream?"
+    }
+  ],
+  "response": {
+    "reply": "We decided to extend the cookie TTL [1]; a fix shipped upstream [3].",
+    "citations": [
+      {
+        "ref": 1,
+        "source": "notes.md",
+        "chunk_index": 0
+      },
+      {
+        "ref": 2,
+        "source": "standup.md",
+        "chunk_index": 3
+      },
+      {
+        "ref": 3,
+        "source": "https://example.com/auth-2-1",
+        "chunk_index": 0
+      },
+      {
+        "ref": 4,
+        "source": "https://example.com/issues/42",
+        "chunk_index": 0
+      }
+    ]
+  },
+  "calls": [
+    [
+      "store.history",
+      "proj-golden",
+      "sess-golden",
+      6
+    ],
+    [
+      "embed",
+      "What did we decide about the login bug, and is there a fix upstream?"
+    ],
+    [
+      "vstore.search",
+      "conversations",
+      "proj-golden",
+      [
+        68.0,
+        159.0
+      ],
+      5,
+      0.5,
+      null
+    ],
+    [
+      "rag.retrieve",
+      "proj-golden",
+      "What did we decide about the login bug, and is there a fix upstream?",
+      3,
+      0.5,
+      [
+        "old.md"
+      ]
+    ],
+    [
+      "mcp.call",
+      "web_search",
+      {
+        "query": "What did we decide about the login bug, and is there a fix upstream?",
+        "limit": 5
+      }
+    ],
+    [
+      "llm",
+      7
+    ],
+    [
+      "store.append",
+      "proj-golden",
+      "sess-golden",
+      "user",
+      "What did we decide about the login bug, and is there a fix upstream?"
+    ],
+    [
+      "vstore.upsert",
+      "conversations",
+      "proj-golden",
+      [
+        68.0,
+        159.0
+      ],
+      {
+        "session_id": "sess-golden",
+        "role": "user",
+        "content": "What did we decide about the login bug, and is there a fix upstream?"
+      }
+    ],
+    [
+      "store.append",
+      "proj-golden",
+      "sess-golden",
+      "assistant",
+      "We decided to extend the cookie TTL [1]; a fix shipped upstream [3]."
+    ],
+    [
+      "embed",
+      "We decided to extend the cookie TTL [1]; a fix shipped upstream [3]."
+    ],
+    [
+      "vstore.upsert",
+      "conversations",
+      "proj-golden",
+      [
+        68.0,
+        994.0
+      ],
+      {
+        "session_id": "sess-golden",
+        "role": "assistant",
+        "content": "We decided to extend the cookie TTL [1]; a fix shipped upstream [3]."
+      }
+    ]
+  ]
+}

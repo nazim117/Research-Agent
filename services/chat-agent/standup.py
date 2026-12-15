@@ -17,9 +17,10 @@
 #   today won't appear in the Done bucket.  Acceptable for the daily standup.
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -57,7 +58,7 @@ def _within_window(created_at: str, cutoff: datetime) -> bool:
         ts = created_at.replace("Z", "+00:00")
         dt = datetime.fromisoformat(ts)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         return dt >= cutoff
     except (ValueError, TypeError):
         return True
@@ -74,7 +75,7 @@ async def assemble_standup(
     chat_fn: ChatFn,
 ) -> Standup:
     """Assemble the three-bucket standup for the last 24h."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     cutoff = now - timedelta(hours=WINDOW_HOURS)
 
     all_decisions = await transcript_store.list_decisions(project_id)

@@ -7,9 +7,9 @@
 # sync and retrieval both worked.
 #
 # Approach: call the real /chat route with a real FastAPI test client but
-# replace `llm.chat` with a spy that records its `messages` argument and
+# replace `llm.chat_with_usage` with a spy that records its `messages` argument and
 # returns a fixed string.  Qdrant / Ollama / SQLite are NOT required — we
-# patch the three external I/O functions (embed, rag.retrieve, chat) with
+# patch the three external I/O functions (embed, rag.retrieve, chat_with_usage) with
 # fakes that return deterministic values.
 #
 # What this tests:
@@ -20,9 +20,10 @@
 #      not the old tentative phrasing ("may be relevant").
 #   4. Prior assistant refusals injected via recent history are stripped.
 
-import pytest
 from unittest.mock import AsyncMock, patch
-from httpx import AsyncClient, ASGITransport
+
+import pytest
+from httpx import ASGITransport, AsyncClient
 
 # We import the app *after* all patches are in place in each test, so use
 # a late import inside the fixtures instead of a module-level import.
@@ -59,6 +60,16 @@ async def _fake_retrieve_empty(_project_id, _query, k, vstore, score_threshold=N
     return []
 
 
+def _as_llm_result(spy):
+    """Wrap a spy returning a plain string so it matches chat_with_usage,
+    which the /chat pipeline calls and which returns an LLMResult."""
+    from llm import LLMResult
+
+    async def _wrapped(messages):
+        return LLMResult(text=await spy(messages))
+    return _wrapped
+
+
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
@@ -75,7 +86,7 @@ async def test_doc_chunk_produces_project_knowledge_block():
     with (
         patch("main.embed", side_effect=_fake_embed),
         patch("main.rag.retrieve", side_effect=_fake_retrieve),
-        patch("main.chat", side_effect=_spy_chat),
+        patch("main.chat_with_usage", side_effect=_as_llm_result(_spy_chat)),
         patch("main.store.history", new_callable=AsyncMock, return_value=[]),
         patch("main.store.append", new_callable=AsyncMock),
         patch("main.vstore.search", new_callable=AsyncMock, return_value=[]),
@@ -124,7 +135,7 @@ async def test_no_doc_chunks_no_knowledge_block():
     with (
         patch("main.embed", side_effect=_fake_embed),
         patch("main.rag.retrieve", side_effect=_fake_retrieve_empty),
-        patch("main.chat", side_effect=_spy_chat),
+        patch("main.chat_with_usage", side_effect=_as_llm_result(_spy_chat)),
         patch("main.store.history", new_callable=AsyncMock, return_value=[]),
         patch("main.store.append", new_callable=AsyncMock),
         patch("main.vstore.search", new_callable=AsyncMock, return_value=[]),
@@ -160,7 +171,7 @@ async def test_prior_refusals_stripped_from_recent_history():
     with (
         patch("main.embed", side_effect=_fake_embed),
         patch("main.rag.retrieve", side_effect=_fake_retrieve),
-        patch("main.chat", side_effect=_spy_chat),
+        patch("main.chat_with_usage", side_effect=_as_llm_result(_spy_chat)),
         patch("main.store.history", new_callable=AsyncMock, return_value=[good_turn, refusal_turn]),
         patch("main.store.append", new_callable=AsyncMock),
         patch("main.vstore.search", new_callable=AsyncMock, return_value=[]),
@@ -198,7 +209,7 @@ async def test_source_label_in_prompt():
     with (
         patch("main.embed", side_effect=_fake_embed),
         patch("main.rag.retrieve", side_effect=_fake_retrieve),
-        patch("main.chat", side_effect=_spy_chat),
+        patch("main.chat_with_usage", side_effect=_as_llm_result(_spy_chat)),
         patch("main.store.history", new_callable=AsyncMock, return_value=[]),
         patch("main.store.append", new_callable=AsyncMock),
         patch("main.vstore.search", new_callable=AsyncMock, return_value=[]),
@@ -232,7 +243,7 @@ async def test_one_chunk_produces_citations_array():
     with (
         patch("main.embed", side_effect=_fake_embed),
         patch("main.rag.retrieve", side_effect=_fake_retrieve),
-        patch("main.chat", side_effect=_spy_chat),
+        patch("main.chat_with_usage", side_effect=_as_llm_result(_spy_chat)),
         patch("main.store.history", new_callable=AsyncMock, return_value=[]),
         patch("main.store.append", new_callable=AsyncMock),
         patch("main.vstore.search", new_callable=AsyncMock, return_value=[]),
@@ -267,7 +278,7 @@ async def test_no_chunks_produces_empty_citations():
     with (
         patch("main.embed", side_effect=_fake_embed),
         patch("main.rag.retrieve", side_effect=_fake_retrieve_empty),
-        patch("main.chat", side_effect=_spy_chat),
+        patch("main.chat_with_usage", side_effect=_as_llm_result(_spy_chat)),
         patch("main.store.history", new_callable=AsyncMock, return_value=[]),
         patch("main.store.append", new_callable=AsyncMock),
         patch("main.vstore.search", new_callable=AsyncMock, return_value=[]),
@@ -307,7 +318,7 @@ async def test_two_chunks_produce_ordered_citations():
     with (
         patch("main.embed", side_effect=_fake_embed),
         patch("main.rag.retrieve", side_effect=_retrieve_two),
-        patch("main.chat", side_effect=_spy_chat),
+        patch("main.chat_with_usage", side_effect=_as_llm_result(_spy_chat)),
         patch("main.store.history", new_callable=AsyncMock, return_value=[]),
         patch("main.store.append", new_callable=AsyncMock),
         patch("main.vstore.search", new_callable=AsyncMock, return_value=[]),
@@ -341,7 +352,7 @@ async def test_two_chunks_produce_ordered_citations():
 
 # ---------------------------------------------------------------------------
 # Web search tests — user-triggered (req.web_search), not model-triggered.
-# See main.py's post_chat step 3d.
+# See chat_pipeline.retrieve().
 # ---------------------------------------------------------------------------
 
 FAKE_WEB_RESULTS = {
@@ -360,7 +371,7 @@ async def test_web_search_off_by_default_never_calls_mcp():
     with (
         patch("main.embed", side_effect=_fake_embed),
         patch("main.rag.retrieve", side_effect=_fake_retrieve_empty),
-        patch("main.chat", side_effect=_spy_chat),
+        patch("main.chat_with_usage", side_effect=_as_llm_result(_spy_chat)),
         patch("main.store.history", new_callable=AsyncMock, return_value=[]),
         patch("main.store.append", new_callable=AsyncMock),
         patch("main.vstore.search", new_callable=AsyncMock, return_value=[]),
@@ -397,7 +408,7 @@ async def test_web_search_on_injects_results_and_citations():
     with (
         patch("main.embed", side_effect=_fake_embed),
         patch("main.rag.retrieve", side_effect=_fake_retrieve_empty),
-        patch("main.chat", side_effect=_spy_chat),
+        patch("main.chat_with_usage", side_effect=_as_llm_result(_spy_chat)),
         patch("main.store.history", new_callable=AsyncMock, return_value=[]),
         patch("main.store.append", new_callable=AsyncMock),
         patch("main.vstore.search", new_callable=AsyncMock, return_value=[]),
@@ -449,7 +460,7 @@ async def test_web_search_failure_degrades_gracefully():
     with (
         patch("main.embed", side_effect=_fake_embed),
         patch("main.rag.retrieve", side_effect=_fake_retrieve_empty),
-        patch("main.chat", side_effect=_spy_chat),
+        patch("main.chat_with_usage", side_effect=_as_llm_result(_spy_chat)),
         patch("main.store.history", new_callable=AsyncMock, return_value=[]),
         patch("main.store.append", new_callable=AsyncMock),
         patch("main.vstore.search", new_callable=AsyncMock, return_value=[]),

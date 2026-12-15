@@ -4,17 +4,16 @@
 # no real DB or LLM is required.  Covers window filtering, bucket
 # assignment, action sorting, empty-project handling, and LLM failure.
 
-import pytest
-from datetime import datetime, timedelta, timezone
+import os
+import sys
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
-import sys
-import os
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from standup import assemble_standup, _within_window, _sort_open_actions, Standup
-
+from standup import Standup, _sort_open_actions, _within_window, assemble_standup
 
 # ---------------------------------------------------------------------------
 # Helpers — shared test fixtures
@@ -26,12 +25,12 @@ def _iso(dt: datetime) -> str:
 
 def _recent() -> str:
     """An ISO timestamp 1 hour ago — within the 24h window."""
-    return _iso(datetime.now(timezone.utc) - timedelta(hours=1))
+    return _iso(datetime.now(UTC) - timedelta(hours=1))
 
 
 def _old() -> str:
     """An ISO timestamp 48 hours ago — outside the 24h window."""
-    return _iso(datetime.now(timezone.utc) - timedelta(hours=48))
+    return _iso(datetime.now(UTC) - timedelta(hours=48))
 
 
 class FakeDecision:
@@ -85,25 +84,25 @@ class FakeTranscriptStore:
 
 class TestWithinWindow:
     def test_recent_timestamp_is_within(self):
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+        cutoff = datetime.now(UTC) - timedelta(hours=24)
         assert _within_window(_recent(), cutoff) is True
 
     def test_old_timestamp_is_outside(self):
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+        cutoff = datetime.now(UTC) - timedelta(hours=24)
         assert _within_window(_old(), cutoff) is False
 
     def test_parse_failure_includes_row(self):
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+        cutoff = datetime.now(UTC) - timedelta(hours=24)
         assert _within_window("not-a-date", cutoff) is True
 
     def test_z_suffix_handled(self):
         ts = "2099-01-01T00:00:00Z"
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+        cutoff = datetime.now(UTC) - timedelta(hours=24)
         assert _within_window(ts, cutoff) is True
 
     def test_naive_datetime_treated_as_utc(self):
-        future = (datetime.now(timezone.utc) + timedelta(hours=1)).replace(tzinfo=None).isoformat()
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+        future = (datetime.now(UTC) + timedelta(hours=1)).replace(tzinfo=None).isoformat()
+        cutoff = datetime.now(UTC) - timedelta(hours=24)
         assert _within_window(future, cutoff) is True
 
 
@@ -270,4 +269,4 @@ class TestAssembleStandup:
         result = await assemble_standup("proj-1", store, mock_chat)
 
         # Should parse without error
-        datetime.fromisoformat(result.generated_at.replace("Z", "+00:00"))
+        datetime.fromisoformat(result.generated_at)

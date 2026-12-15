@@ -1,0 +1,17 @@
+# Ruff config for chat-agent.
+#
+# CI installs ruff pinned in .github/workflows/ci-chat-agent.yml; bump that
+# pin deliberately, since new ruff releases can change the default rule set.
+
+target-version = "py312"
+
+[lint]
+ignore = [
+    # Broad `except Exception` is deliberate here: health checks, LLM summary
+    # fallbacks and test fixtures degrade gracefully instead of failing.
+    "BLE001",
+    # try/except/pass in best-effort test cleanup.
+    "S110",
+    # `File(...)` / `Form(...)` defaults are FastAPI's dependency idiom.
+    "B008",
+]

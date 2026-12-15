@@ -3,57 +3,71 @@
 # This file does three things:
 #   1. Defines the app lifespan (startup / shutdown hooks + schema checks).
 #   2. Declares the Pydantic request/response models for the endpoints.
-#   3. Registers the route handlers: /health, /projects (CRUD), /chat,
-#      /ingest, /memory/search.
+#   3. Registers the route handlers: /health, /config, /models, /projects
+#      (plus per-project decisions, action items, risks, sources, history,
+#      briefing, standup, flashcards), /ingest/*, /chat, /memory/search.
 #
-# Data flow for POST /chat:
-#   config → projects (validate) → memory (SQLite, scoped by project_id)
-#          → embeddings (Ollama) → vectors (Qdrant, filtered by project_id)
-#          → rag (document retrieval, scoped by project_id) → llm (DeepSeek)
+# Route handlers stay thin; business logic lives in per-concern modules.
+# POST /chat is a wrapper around chat_pipeline.run_chat:
+#   retrieve (history, memory, docs, web) → build_prompt (pure)
+#          → generate (LLM) → save (SQLite + Qdrant memory)
+# Every read and write is scoped by project_id.
 #
-# Each module has one responsibility:
-#   config.py     — read env vars once at startup
-#   projects.py   — SQLite project store
-#   memory.py     — SQLite conversation store (recent history, per project)
-#   embeddings.py — turn text into a 768-float vector via Ollama
-#   vectors.py    — store and search vectors in Qdrant, always filtered by project_id
-#   rag.py        — chunk + ingest documents; retrieve relevant chunks (per project)
-#   llm.py        — send a message list to the configured LLM backend, get a reply
+# Main modules:
+#   config.py        — read env vars once at startup
+#   projects.py      — SQLite project store
+#   memory.py        — SQLite conversation store (recent history, per project)
+#   embeddings.py    — turn text into a 768-float vector via the TEI service
+#   vectors.py       — store and search vectors in Qdrant, always filtered by project_id
+#   rag.py           — chunk + ingest documents; retrieve relevant chunks (per project)
+#   chat_pipeline.py — the /chat steps, with I/O injected through ChatDeps
+#   llm.py           — send a message list to the configured LLM backend, get a reply
+
 
 import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request as StarletteRequest
 from starlette.responses import Response as StarletteResponse
 
-from pydantic import BaseModel, Field, field_validator
-
+import briefing
+import chat_pipeline
+import env_config
+import rag
+import standup
 from config import settings
 from document_state import DocumentStateStore
-from embeddings import embed, get_model_info as get_embeddings_model_info
-import env_config
+from embeddings import embed
+from embeddings import get_model_info as get_embeddings_model_info
+from extractors import extract_file, extract_url
+from flashcards import FlashcardStore, generate_candidates, schedule_review
 from health import check_detailed_health
+from llm import chat, chat_with_usage, validate_llm_config
 from mcp_client import MCPClient, MCPError
-from llm import chat, validate_llm_config
 from memory import ConversationStore
 from ollama_models import list_models, stream_pull
 from projects import SCHEMA_VERSION, Project, ProjectStore
-import rag
-from request_context import set_request_id, new_request_id
+from request_context import new_request_id, set_request_id
 from transcript import (
     TranscriptStore,
     extract_structured,
 )
-from flashcards import FlashcardStore, generate_candidates, schedule_review
 from vectors import VectorStore
-import briefing
-import standup
-from extractors import extract_file, extract_url
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -75,36 +89,6 @@ _mcp = MCPClient(
 # nomic-embed-text always produces 768-dimensional vectors.
 # This must match the dimension used when the Qdrant collections were created.
 EMBED_DIM = 768
-
-# Refusal filter — prevent prior LLM refusals from poisoning later prompts.
-_REFUSAL_MARKERS = (
-    "i do not have access",
-    "i don't have access",
-    "i cannot see",
-    "i can't see",
-    "i cannot access",
-    "i can't access",
-    "no access to your",
-    "i'm unable to access",
-    "i am unable to access",
-    # Patterns from knowledge-base refusals (LLM denying data it actually has).
-    "has not appeared in my knowledge",
-    "not appeared in my knowledge",
-    "still cannot write a comment",
-    "cannot write a comment to",
-    "not in my knowledge base",
-    "hasn't appeared in",
-    "has not appeared in",
-    "cannot retrieve",
-    "i cannot retrieve",
-    "still not appeared",
-)
-
-
-def _looks_like_refusal(text: str) -> bool:
-    low = text.lower()
-    return any(m in low for m in _REFUSAL_MARKERS)
-
 
 # Lifespan — startup initialisation + one-time schema wipe.
 
@@ -980,244 +964,51 @@ async def delete_source(project_id: str, source: str):
 
 @app.post("/chat", response_model=ChatResponse)
 async def post_chat(req: ChatRequest) -> ChatResponse:
-    """Accept a user message, retrieve scoped memory + documents, call DeepSeek.
-
-    Full flow (everything scoped by project_id):
-        1.  Load the last 6 messages for (project, session) from SQLite.
-        2.  Persist the new user message to SQLite.
-        3.  Embed the user message; search Qdrant conversations within
-            the project for similar past messages.
-        3b. Search Qdrant documents within the project for relevant chunks.
-        4.  Upsert the user message vector into the conversations collection
-            (tagged with project_id).
-        5.  Build the prompt from document chunks, memory hits, recent history.
-        6.  Call DeepSeek.
-        7.  Persist the assistant reply to SQLite (tagged with project_id).
-        8.  Upsert the assistant reply vector into conversations (tagged).
-        9.  Return the reply.
+    """Answer one user message using project-scoped memory, documents and
+    (if requested) web search.  The work happens in chat_pipeline.run_chat:
+    retrieve → build_prompt → generate → save.
     """
     await _require_project(req.project_id)
 
-    # 1. Recent history (last 6 messages = 3 turns, oldest first).
-    recent = await store.history(req.project_id, req.session_id, limit=6)
-
-    # 2. Persist the user message to SQLite immediately.
-    await store.append(req.project_id, req.session_id, "user", req.message)
-
-    # 3. Embed + search conversations collection for similar past messages,
-    #    filtered to this project only.
-    query_vec = await embed(req.message)
-    hits = await vstore.search(
-        settings.qdrant_collection,
+    turn = await chat_pipeline.run_chat(
+        _chat_deps(),
         project_id=req.project_id,
-        vector=query_vec,
-        k=settings.memory_search_k,
-        score_threshold=settings.memory_score_threshold,
+        session_id=req.session_id,
+        message=req.message,
+        web_search=req.web_search,
     )
 
-    # 3b. Search documents collection for relevant chunks (RAG), same filter.
-    #     Documents the user has toggled off are excluded from retrieval.
-    _disabled_sources = await document_state_store.get_disabled_sources(req.project_id)
-    doc_chunks = await rag.retrieve(
-        req.project_id, req.message, k=3, vstore=vstore,
-        score_threshold=settings.rag_score_threshold,
-        exclude_sources=_disabled_sources,
+    return ChatResponse(
+        reply=turn.reply,
+        citations=[
+            Citation(ref=c.ref, source=c.source, chunk_index=c.chunk_index)
+            for c in turn.citations
+        ],
     )
 
-    logger.info(
-        "RAG[%s]: retrieved %d doc chunks for query %r: %s",
-        req.project_id,
-        len(doc_chunks),
-        req.message,
-        [(c.source, c.chunk_index) for c in doc_chunks],
+
+def _chat_deps() -> chat_pipeline.ChatDeps:
+    """Build the /chat pipeline's dependencies from this module's globals.
+
+    Built per request (not once at import) so tests that patch main.embed,
+    main.store, main.vstore, main._mcp, main.chat_with_usage, etc. are seen.
+    """
+    return chat_pipeline.ChatDeps(
+        store=store,
+        vstore=vstore,
+        embed=embed,
+        retriever=rag.DenseRetriever(
+            vstore=vstore,
+            k=settings.rag_top_k,
+            score_threshold=settings.rag_score_threshold,
+        ),
+        llm=chat_with_usage,
+        mcp=_mcp,
+        document_state_store=document_state_store,
+        memory_collection=settings.qdrant_collection,
+        memory_k=settings.memory_search_k,
+        memory_threshold=settings.memory_score_threshold,
     )
-
-    # 4. Store the user message vector in Qdrant conversations.
-    await vstore.upsert(
-        settings.qdrant_collection,
-        project_id=req.project_id,
-        vector=query_vec,
-        payload={"session_id": req.session_id, "role": "user", "content": req.message},
-    )
-
-    # 5. Build the prompt.
-    #
-    # Deduplication for conversation hits: drop any hit already in recent history.
-    # Also strip prior assistant refusals — when the model has previously claimed
-    # "no access", those replies poison the next prompt by priming the model to
-    # repeat its own pattern.  We drop them here so the updated system message
-    # and retrieved chunks get a clean slate.
-    recent_contents = {m["content"] for m in recent}
-    unique_hits = [
-        h
-        for h in hits
-        if h.session_id == req.session_id
-        and h.content not in recent_contents
-        and not (h.role == "assistant" and _looks_like_refusal(h.content))
-    ]
-
-    # Apply the same refusal-filter to the recent SQLite history before
-    # appending it to the prompt — this is the stronger contamination path.
-    sanitized_recent = [
-        m
-        for m in recent
-        if not (m["role"] == "assistant" and _looks_like_refusal(m["content"]))
-    ]
-
-    messages: list[dict] = []
-
-    # Inject relevant document chunks first (highest priority context).
-    # Deduplicate by text content — the same chunk may appear multiple times
-    # if the same document was ingested more than once.
-    seen_texts: set[str] = set()
-    relevant_chunks = []
-    for c in doc_chunks:
-        if c.text not in seen_texts:
-            seen_texts.add(c.text)
-            relevant_chunks.append(c)
-
-    # 3d. If the user explicitly turned on web search for this message, search
-    # now (before the single LLM call below) and fold results into the same
-    # citation numbering as doc chunks. This is user-triggered, not model-
-    # triggered — the LLM never decides to search on its own — so no second
-    # LLM round-trip is needed; the results are just another context block.
-    web_results: list[dict] = []
-    web_search_error: str | None = None
-    if req.web_search:
-        try:
-            web_response = await _mcp.call("web_search", {"query": req.message, "limit": 5})
-            web_results = web_response.get("results", [])
-        except MCPError as exc:
-            # Degrade, don't fail the whole turn — the LLM can still answer
-            # from RAG/memory/its own knowledge, just without live results.
-            web_search_error = str(exc)
-
-    # Build citations list for the API response. ref is 1-based and matches
-    # the [N] numbers injected into the prompt below. Web results continue
-    # the same numbering after doc chunks.
-    citations = [
-        Citation(ref=i + 1, source=c.source, chunk_index=c.chunk_index)
-        for i, c in enumerate(relevant_chunks)
-    ] + [
-        Citation(ref=len(relevant_chunks) + i + 1, source=r["url"], chunk_index=0)
-        for i, r in enumerate(web_results)
-    ]
-
-    if relevant_chunks:
-        # Number each chunk so the model can cite precisely (e.g. "[1]") rather
-        # than copying the full source label — shorter and less error-prone.
-        doc_lines = "\n\n".join(
-            f"[{i + 1}] source: {c.source} (chunk {c.chunk_index})\n{c.text}"
-            for i, c in enumerate(relevant_chunks)
-        )
-        messages.append(
-            {
-                "role": "system",
-                "content": (
-                    "You are the project brain for a local-first personal assistant. "
-                    "The excerpts below were retrieved from THIS user's own knowledge "
-                    "base — documents ingested into this project by the user "
-                    "themselves. They are the authoritative source of truth for "
-                    "this project.\n\n"
-                    "Rules:\n"
-                    "1. When the user asks about tasks, status, or content covered "
-                    "   by these excerpts, answer FROM these excerpts. The chunks "
-                    "   ARE the data — they are not pointers to an external system.\n"
-                    "2. Cite by reference number, e.g. [1], when you use information "
-                    "   from a chunk. You may also include the source label for "
-                    "   clarity, e.g. [1][notes.md].\n"
-                    "3. CRITICAL: If a chunk is present below, that information IS "
-                    "   available to you. Do NOT claim it is missing, has not "
-                    "   appeared, or that you cannot access it. Read the chunk and "
-                    "   answer from it.\n"
-                    "4. Never say 'it has not appeared in my knowledge base' or "
-                    "   'I cannot retrieve' when the chunk is listed below.\n"
-                    "5. If the excerpts truly do not contain the answer, say so "
-                    "   plainly.\n\n"
-                    "--- PROJECT KNOWLEDGE ---\n"
-                    f"{doc_lines}\n"
-                    "--- END PROJECT KNOWLEDGE ---"
-                ),
-            }
-        )
-
-    # Inject web search results, if the user asked for them (see 3d above).
-    if web_results:
-        web_lines = "\n\n".join(
-            f"[{len(relevant_chunks) + i + 1}] {r['title']} — {r['url']}\n{r['snippet']}"
-            for i, r in enumerate(web_results)
-        )
-        messages.append(
-            {
-                "role": "system",
-                "content": (
-                    "The user turned on web search for this message. Live search results "
-                    "are below — cite them by reference number, e.g. [N], the same way "
-                    "you'd cite project knowledge.\n\n"
-                    "--- WEB SEARCH RESULTS ---\n"
-                    f"{web_lines}\n"
-                    "--- END WEB SEARCH RESULTS ---"
-                ),
-            }
-        )
-    elif req.web_search and web_search_error:
-        messages.append(
-            {
-                "role": "system",
-                "content": (
-                    f"The user turned on web search for this message, but the search "
-                    f"failed: {web_search_error}. Tell them the search didn't work, "
-                    "then answer as best you can without it."
-                ),
-            }
-        )
-
-    # Then inject relevant past conversation messages.
-    if unique_hits:
-        context_lines = "\n".join(f"- [{h.role}]: {h.content}" for h in unique_hits)
-        messages.append(
-            {
-                "role": "system",
-                "content": (
-                    "The following messages from earlier in this conversation may be "
-                    "relevant to the user's current question:\n" + context_lines
-                ),
-            }
-        )
-
-    # Append sanitized recent history and the new user message.
-    messages += sanitized_recent + [{"role": "user", "content": req.message}]
-
-    logger.info(
-        "LLM prompt for project=%s session=%s: %d messages, roles=%s, "
-        "doc_chunks=%d, memory_hits=%d, recent=%d",
-        req.project_id,
-        req.session_id,
-        len(messages),
-        [m["role"] for m in messages],
-        len(relevant_chunks),
-        len(unique_hits),
-        len(sanitized_recent),
-    )
-    logger.debug("LLM full messages: %s", messages)
-
-    # 6. Call the LLM (backend and model fixed by deploy-time config).
-    reply = await chat(messages)
-
-    # 7. Persist the assistant reply to SQLite.
-    await store.append(req.project_id, req.session_id, "assistant", reply)
-
-    # 8. Store the assistant reply vector in Qdrant conversations.
-    reply_vec = await embed(reply)
-    await vstore.upsert(
-        settings.qdrant_collection,
-        project_id=req.project_id,
-        vector=reply_vec,
-        payload={"session_id": req.session_id, "role": "assistant", "content": reply},
-    )
-
-    # 9. Return.
-    return ChatResponse(reply=reply, citations=citations)
 
 
 @app.get("/projects/{project_id}/history", response_model=list[HistoryMessageOut])

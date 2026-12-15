@@ -83,6 +83,7 @@ def _check_docker_sync() -> dict:
     try:
         result = subprocess.run(
             ["docker", "version", "--format", "{{.Server.Version}}"],
+            check=False,
             capture_output=True,
             text=True,
             timeout=2,

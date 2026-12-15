@@ -56,6 +56,7 @@ async def test_memory_set_overwrites(mcp):
 async def test_mcp_server_health(mcp_up):
     """GET /health returns 200 and {"status":"healthy"}."""
     import httpx
+
     from config import settings
 
     async with httpx.AsyncClient() as client:
