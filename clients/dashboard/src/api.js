@@ -23,6 +23,47 @@ export const renameProject = (id, name) => patchProject(id, { name });
 export const chat = (projectId, sessionId, message, webSearch = false) =>
   request('POST', '/chat', { project_id: projectId, session_id: sessionId, message, web_search: webSearch });
 
+// The research agent (POST /research/stream). Reads newline-delimited JSON
+// events as they arrive and hands each one to onEvent, so the UI can show
+// the agent's steps live: step_start, action (its thought and tool call),
+// step_done. Resolves with the final "done" event, which carries the answer,
+// citations and token usage; rejects on an "error" event. Like pullModel
+// below, a line can be split across network chunks, so a partial last line
+// is carried over to the next read.
+export async function researchStream(projectId, message, webSearch, onEvent) {
+  const res = await fetch(BASE + '/research/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project_id: projectId, message, web_search: webSearch }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`${res.status} ${text}`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let done = null;
+
+  while (true) {
+    const { done: finished, value } = await reader.read();
+    if (finished) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop();
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const event = JSON.parse(line);
+      if (event.type === 'error') throw new Error(event.detail);
+      if (event.type === 'done') done = event;
+      else onEvent?.(event);
+    }
+  }
+  if (!done) throw new Error('The research stream ended before an answer arrived.');
+  return done;
+}
+
 export const getHistory = (projectId, sessionId = 'default') =>
   request('GET', `/projects/${projectId}/history?session_id=${encodeURIComponent(sessionId)}`);
 
