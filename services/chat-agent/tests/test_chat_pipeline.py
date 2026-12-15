@@ -163,6 +163,15 @@ async def test_run_chat_writes_nothing_if_llm_fails():
     assert log == []
 
 
+@pytest.mark.asyncio
+async def test_run_chat_web_search_with_null_results():
+    """mcp-server used to send "results": null when a search found nothing."""
+    deps, _ = _deps(AsyncMock(return_value=LLMResult(text="answer")))
+    deps.mcp.call.return_value = {"query": "q", "count": 0, "results": None}
+    turn = await run_chat(deps, "p", SESSION, "q", web_search=True)
+    assert turn.reply == "answer" and turn.context.web_results == []
+
+
 # ─── FixedSizeChunker / DenseRetriever ────────────────────────────────────────
 
 def test_fixed_size_chunker_matches_chunk_text():
