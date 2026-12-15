@@ -32,6 +32,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
+
 import rag
 from chat_pipeline import ChatContext, build_prompt
 from config import settings
@@ -131,13 +133,25 @@ async def _run_question(cfg, q, project_id, retriever, llm, judge_llm) -> dict:
             ChatContext(recent=[], memory_hits=[], doc_chunks=prompt_chunks),
         )
         t0 = time.perf_counter()
-        result = await llm(prompt.messages)
+        try:
+            result = await llm(prompt.messages)
+        except HTTPException as exc:
+            # One failed LLM call (timeout, provider down, reply eaten by the
+            # token cap) is recorded on its question; the run carries on.
+            result = LLMResult("")
+            row["answer_error"] = f"LLM error {exc.status_code}: {exc.detail}"
         row["generation_ms"] = round((time.perf_counter() - t0) * 1000, 1)
         row["answer"] = result.text
         row["reference_answer"] = q.reference_answer
         row["usage_answer"] = asdict(result.usage)
 
-        if cfg.judge:
+        if cfg.judge and "answer_error" in row:
+            row["faithfulness"] = {
+                "score": None, "supported": 0, "total": 0, "claims": [],
+                "error": "no answer to judge",
+            }
+            row["usage_judge"] = asdict(TokenUsage())
+        elif cfg.judge:
             # Judge against the chunks the model actually saw (build_prompt
             # drops duplicate texts, so do the same here).
             seen: list[str] = []
@@ -196,6 +210,7 @@ def summarize(
     if cfg.generate:
         answer_usage = _sum_usage(rows, "usage_answer")
         summary["mean_generation_ms"] = metrics.mean([r["generation_ms"] for r in rows])
+        summary["answer_errors"] = sum(1 for r in rows if "answer_error" in r)
         summary["tokens_answer"] = asdict(answer_usage)
         summary["cost_answer_usd"] = cost(answer_usage)
         summary["cost_per_question_usd"] = (

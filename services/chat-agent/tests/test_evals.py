@@ -196,6 +196,28 @@ async def test_unparseable_judge_reply_is_recorded_not_raised():
     assert f.score is None and f.error
 
 
+async def test_judge_llm_error_is_recorded_not_raised():
+    """An HTTPException from llm.py (timeout, token cap) counts as a failed
+    attempt; the next attempt can still succeed."""
+    from fastapi import HTTPException
+    calls = []
+
+    async def llm(_messages):
+        calls.append(1)
+        if len(calls) == 1:
+            raise HTTPException(502, "used all output tokens")
+        return LLMResult('{"claims": [{"claim": "a", "supported": true}]}')
+
+    f = await metrics.judge_faithfulness(llm, ["ctx"], "answer")
+    assert f.score == 1.0 and len(calls) == 2
+
+    async def always_fails(_messages):
+        raise HTTPException(504, "timeout")
+
+    f = await metrics.judge_faithfulness(always_fails, ["ctx"], "answer")
+    assert f.score is None and "504" in f.error
+
+
 # ─── runner, end to end with fakes ────────────────────────────────────────────
 
 def _bow_embed(text: str, dim: int = 256) -> list[float]:
@@ -340,3 +362,24 @@ async def test_paid_provider_without_prices_reports_unknown_cost(fake_embed, mon
     s = (await run_eval(cfg, RunnerDeps(vstore=FakeVectorStore(), llm=llm), dataset=TINY))["summary"]
     assert s["cost_answer_usd"] is None and "cost_note" in s
     assert s["tokens_answer"]["total_tokens"] == 45
+
+
+async def test_failed_answer_is_recorded_and_the_run_continues(fake_embed):
+    from fastapi import HTTPException
+
+    async def llm(messages):
+        if "check whether an answer is supported" in messages[0]["content"]:
+            return LLMResult('{"claims": [{"claim": "c", "supported": true}]}')
+        if "cats" in messages[-1]["content"]:
+            raise HTTPException(502, "used all output tokens")
+        return LLMResult("answer [1]")
+
+    cfg = RunConfig(name="t", chunk_size=60, chunk_overlap=10, top_k=1, recall_ks=[1],
+                    generate=True, judge=True, input_price_per_million=1.0, output_price_per_million=1.0)
+    rec = await run_eval(cfg, RunnerDeps(vstore=FakeVectorStore(), llm=llm), dataset=TINY)
+
+    q1 = rec["questions"][0]
+    assert "502" in q1["answer_error"] and q1["faithfulness"]["score"] is None
+    s = rec["summary"]
+    assert s["answer_errors"] == 1 and s["judge_errors"] == 1
+    assert s["faithfulness"] == 1.0, "the other two questions are still scored"
