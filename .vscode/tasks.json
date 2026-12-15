@@ -5,7 +5,7 @@
       "label": "chat-agent: run",
       "type": "shell",
       "command": "${workspaceFolder}/services/chat-agent/.venv/Scripts/uvicorn.exe",
-      "args": ["main:app", "--host", "0.0.0.0", "--port", "8080", "--reload"],
+      "args": ["main:app", "--host", "0.0.0.0", "--port", "8090", "--reload"],
       "options": {
         "cwd": "${workspaceFolder}/services/chat-agent"
       },

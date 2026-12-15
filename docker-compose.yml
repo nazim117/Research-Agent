@@ -29,11 +29,11 @@ services:
       - "5173:5173"
 
   # chat-agent — personal AI agent service (Steps 1–4 of the build plan).
-  # Runs on port 8080; persists conversation history in a named Docker volume.
+  # Runs on port 8080 in the container (host port 8090); persists conversation history in a named Docker volume.
   chat-agent:
     build: ./services/chat-agent
     ports:
-      - "8080:8080"
+      - "8090:8080"
     # required: false — see mcp-server's identical comment above.
     env_file:
       - path: .env

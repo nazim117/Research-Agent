@@ -44,7 +44,7 @@ if (-not (Test-Path $venvPython)) {
 Write-Host "Starting chat-agent in a new window..." -ForegroundColor Cyan
 Start-Process powershell -ArgumentList @(
     "-ExecutionPolicy", "Bypass", "-NoExit", "-Command",
-    "Set-Location '$chatAgentDir'; . .\venv\Scripts\Activate.ps1; uvicorn main:app --host 0.0.0.0 --port 8080 --reload"
+    "Set-Location '$chatAgentDir'; . .\venv\Scripts\Activate.ps1; uvicorn main:app --host 0.0.0.0 --port 8090 --reload"
 )
 
 # 4. dashboard (native, for hot reload)
@@ -63,7 +63,7 @@ Start-Process powershell -ArgumentList @(
 
 Write-Host "`nResearch Agent is starting up:" -ForegroundColor Green
 Write-Host "  Dashboard:  http://localhost:5173  (first run opens the Setup Wizard)"
-Write-Host "  chat-agent: http://localhost:8080"
+Write-Host "  chat-agent: http://localhost:8090"
 Write-Host "  mcp-server: http://localhost:8083"
 Write-Host "  qdrant:     http://localhost:6333"
 Write-Host "  embeddings: http://localhost:8082  (first run downloads its model, ~1 min)"
