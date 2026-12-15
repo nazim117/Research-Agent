@@ -10,10 +10,39 @@
 # which model sees their data — that decision belongs to the admin who deploys
 # the service.
 
+import dataclasses
+from dataclasses import dataclass
+
 import httpx
 from fastapi import HTTPException
 
 from config import settings
+
+
+# ─── Result types ──────────────────────────────────────────────────────────────
+
+@dataclass
+class TokenUsage:
+    """Token counts for one completion, normalised to OpenAI field names."""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> "TokenUsage":
+        d = d or {}
+        return cls(
+            prompt_tokens=d.get("prompt_tokens", 0),
+            completion_tokens=d.get("completion_tokens", 0),
+            total_tokens=d.get("total_tokens", 0),
+        )
+
+
+@dataclass
+class LLMResult:
+    """A completion's reply text plus the tokens it cost."""
+    text: str
+    usage: TokenUsage = dataclasses.field(default_factory=TokenUsage)
 
 
 # ─── Backend implementations ──────────────────────────────────────────────────
@@ -98,7 +127,7 @@ async def _chat_openai_compatible(messages: list[dict]) -> tuple[str, dict]:
 
 # ─── Dispatcher ───────────────────────────────────────────────────────────────
 
-async def chat(messages: list[dict]) -> str:
+async def chat_with_usage(messages: list[dict]) -> LLMResult:
     """Route a chat completion to the backend fixed in LLM_PROVIDER.
 
     Args:
@@ -106,7 +135,7 @@ async def chat(messages: list[dict]) -> str:
                   The entire history must be sent — LLMs are stateless.
 
     Returns:
-        The assistant reply as a plain string.
+        LLMResult with the assistant reply and its token usage.
 
     Raises:
         HTTPException(500): Unknown LLM_PROVIDER value (config bug).
@@ -115,9 +144,9 @@ async def chat(messages: list[dict]) -> str:
     p = settings.llm_provider
 
     if p == "ollama":
-        reply, _ = await _chat_ollama(messages)
+        reply, usage = await _chat_ollama(messages)
     elif p == "openai_compatible":
-        reply, _ = await _chat_openai_compatible(messages)
+        reply, usage = await _chat_openai_compatible(messages)
     else:
         raise HTTPException(
             500,
@@ -125,7 +154,16 @@ async def chat(messages: list[dict]) -> str:
             "Fix the LLM_PROVIDER env var and restart.",
         )
 
-    return reply
+    return LLMResult(text=reply, usage=TokenUsage.from_dict(usage))
+
+
+async def chat(messages: list[dict]) -> str:
+    """Like chat_with_usage, but returns only the reply text.
+
+    Kept for callers that don't care about token counts (briefing,
+    flashcards, transcript extraction, standup).
+    """
+    return (await chat_with_usage(messages)).text
 
 
 # ─── Startup validation ────────────────────────────────────────────────────────

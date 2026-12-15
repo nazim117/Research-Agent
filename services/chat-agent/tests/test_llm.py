@@ -12,7 +12,7 @@ import pytest
 from fastapi import HTTPException
 
 import llm as llm_module
-from llm import chat, validate_llm_config
+from llm import LLMResult, TokenUsage, chat, chat_with_usage, validate_llm_config
 
 MESSAGES = [{"role": "user", "content": "hello"}]
 
@@ -135,6 +135,71 @@ async def test_dispatcher_unknown_provider_raises_500():
             await chat(MESSAGES)
     assert exc.value.status_code == 500
     assert "unknown-provider" in exc.value.detail
+
+
+# ─── chat_with_usage ──────────────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_chat_with_usage_returns_text_and_usage_ollama():
+    usage = {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
+    with (
+        patch("llm._chat_ollama", new_callable=AsyncMock, return_value=("hi", usage)),
+        patch("llm.settings") as s,
+    ):
+        s.llm_provider = "ollama"
+        result = await chat_with_usage(MESSAGES)
+    assert result == LLMResult(text="hi", usage=TokenUsage(12, 5, 17))
+
+
+@pytest.mark.asyncio
+async def test_chat_with_usage_returns_text_and_usage_openai_compatible():
+    usage = {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}
+    with (
+        patch("llm._chat_openai_compatible", new_callable=AsyncMock, return_value=("yo", usage)),
+        patch("llm.settings") as s,
+    ):
+        s.llm_provider = "openai_compatible"
+        result = await chat_with_usage(MESSAGES)
+    assert result.text == "yo"
+    assert result.usage == TokenUsage(prompt_tokens=100, completion_tokens=20, total_tokens=120)
+
+
+@pytest.mark.asyncio
+async def test_chat_with_usage_tolerates_missing_usage_fields():
+    with (
+        patch("llm._chat_ollama", new_callable=AsyncMock, return_value=("hi", {})),
+        patch("llm.settings") as s,
+    ):
+        s.llm_provider = "ollama"
+        result = await chat_with_usage(MESSAGES)
+    assert result.usage == TokenUsage(0, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_chat_with_usage_ollama_backend_end_to_end():
+    """Real _chat_ollama parsing: Ollama's eval counts become TokenUsage."""
+    resp = _mock_response(200, {
+        "message": {"role": "assistant", "content": "hello back"},
+        "prompt_eval_count": 7,
+        "eval_count": 3,
+    })
+    with patch("llm.httpx.AsyncClient") as client_cls:
+        client_cls.return_value.__aenter__.return_value.post = AsyncMock(return_value=resp)
+        with patch("llm.settings") as s:
+            s.llm_provider = "ollama"
+            s.ollama_chat_model = "llama3"
+            s.ollama_base_url = "http://ollama"
+            result = await chat_with_usage(MESSAGES)
+    assert result == LLMResult(text="hello back", usage=TokenUsage(7, 3, 10))
+
+
+@pytest.mark.asyncio
+async def test_chat_with_usage_unknown_provider_raises_500():
+    with patch("llm.settings") as s:
+        s.llm_provider = "nope"
+        with pytest.raises(HTTPException) as exc:
+            await chat_with_usage(MESSAGES)
+    assert exc.value.status_code == 500
 
 
 # ─── Startup validation ────────────────────────────────────────────────────────
