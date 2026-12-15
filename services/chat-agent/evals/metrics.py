@@ -23,6 +23,8 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
+from fastapi import HTTPException
+
 from evals.dataset import ExpectedPassage, normalize
 from llm import LLMResult, TokenUsage
 
@@ -208,7 +210,14 @@ async def judge_faithfulness(
     usage = TokenUsage()
     error = ""
     for _ in range(attempts):
-        result = await llm(messages)
+        try:
+            result = await llm(messages)
+        except HTTPException as exc:
+            # llm.py raises for a timeout, an unreachable provider, or a reply
+            # left empty by the token cap.  One failed judge call must not
+            # abort a whole (paid) eval run: count it as a failed attempt.
+            error = f"LLM error {exc.status_code}: {exc.detail}"
+            continue
         usage = add_usage(usage, result.usage)
         try:
             claims = parse_judge_reply(result.text)

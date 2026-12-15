@@ -47,6 +47,7 @@ async def test_ollama_returns_content():
         s.llm_provider = "ollama"
         s.ollama_base_url = "http://localhost:11434"
         s.ollama_chat_model = "llama3"
+        s.llm_timeout_s = 120.0
         result = await chat(MESSAGES)
     assert result == "hi from ollama"
 
@@ -60,9 +61,21 @@ async def test_ollama_502_on_non_200():
     with patch("llm.httpx.AsyncClient", return_value=mock_client), patch("llm.settings") as s:
         s.ollama_base_url = "http://localhost:11434"
         s.ollama_chat_model = "llama3"
+        s.llm_timeout_s = 120.0
         with pytest.raises(HTTPException) as exc:
             await llm_module._chat_ollama(MESSAGES)
     assert exc.value.status_code == 502
+
+
+@pytest.mark.asyncio
+async def test_ollama_uses_configured_timeout():
+    with patch("llm.httpx.AsyncClient") as client_cls, patch("llm.settings") as s:
+        s.ollama_base_url = "http://localhost:11434"
+        s.ollama_chat_model = "llama3"
+        s.llm_timeout_s = 600.0
+        client_cls.return_value.__aenter__.return_value.post = AsyncMock(return_value=_ollama_ok("hi"))
+        await llm_module._chat_ollama(MESSAGES)
+    assert client_cls.call_args.kwargs["timeout"] == 600.0
 
 
 # ─── OpenAI-compatible backend ────────────────────────────────────────────────
@@ -292,6 +305,7 @@ async def test_chat_with_usage_ollama_backend_end_to_end():
         with patch("llm.settings") as s:
             s.llm_provider = "ollama"
             s.ollama_chat_model = "llama3"
+            s.llm_timeout_s = 120.0
             s.ollama_base_url = "http://ollama"
             result = await chat_with_usage(MESSAGES)
     assert result == LLMResult(text="hello back", usage=TokenUsage(7, 3, 10))

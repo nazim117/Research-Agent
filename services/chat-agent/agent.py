@@ -1,0 +1,375 @@
+# The /research agent: an LLM that picks tools in a loop until it can answer.
+#
+# /chat is a fixed pipeline: retrieve once with the user's own words, then
+# answer.  /research lets the model drive instead:
+#
+#   question ──► LLM ──► {"tool": "search_documents", "args": {"query": ...}}
+#                 ▲                         │
+#                 │                     run the tool
+#                 │                         │
+#                 └──── observation ◄───────┘      ... repeat ...
+#                                    LLM ──► {"answer": "..."}   done
+#
+# So the model can rephrase a query that found nothing, search for two things
+# a question combines, or look something up on the web, before it answers.
+#
+# How the model "calls" a tool: it replies with one JSON object, which this
+# loop parses.  That works with any chat model (local llama3 included), and
+# llm.chat_with_usage stays a plain messages-in, text-out call.  The other
+# common design, an API's native tool calling, would need llm.py to support
+# each provider's tool format.
+#
+# Limits, because a loop can run forever and every turn costs tokens:
+#   - max_steps:  at most this many LLM calls.  The last one is told to answer.
+#   - max_tokens: a token budget across all calls.  Works with every provider.
+#   - max_cost_usd: a dollar budget, enforced only when prices are known.
+# Budgets are checked AFTER each call (you can't know a call's cost before it
+# runs), so one call can overshoot.  To leave room for an answer, the loop
+# forces the final step early when the next call would likely cross the
+# budget (estimated as "about as big as the last call").
+#
+# Tools are passed in, not hard-coded, so production (documents + web) and
+# the eval harness (documents only, from a throwaway project) share the loop.
+#
+# Project isolation: tools are built for one project_id (see production_tools)
+# and every search they run is filtered by it.
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from fastapi import HTTPException
+
+from llm import LLMResult, TokenUsage
+from mcp_client import MCPError
+
+logger = logging.getLogger("uvicorn.error")
+
+LLM = Callable[[list[dict]], Awaitable[LLMResult]]
+
+# How much of a tool result the step trace keeps (the model sees all of it).
+_TRACE_CHARS = 500
+
+
+# ─── Tools ────────────────────────────────────────────────────────────────────
+
+@dataclass
+class Source:
+    """One citable thing a tool found: a document chunk or a web result."""
+    source: str        # document label, or the URL of a web result
+    chunk_index: int   # 0 for web results
+    text: str
+
+
+class ToolError(Exception):
+    """A tool failure the model should see and can work around (e.g. web
+    search is down).  Anything else is a bug and propagates."""
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str                                  # shown to the model, args included
+    run: Callable[[dict], Awaitable[list[Source]]]
+
+
+def _query_arg(args: dict) -> str:
+    query = args.get("query")
+    if not isinstance(query, str) or not query.strip():
+        raise ToolError('needs a non-empty "query" string, e.g. {"query": "launch date"}')
+    return query.strip()
+
+
+def document_search_tool(search: Callable[[str], Awaitable[list]]) -> Tool:
+    """search(query) returns rag.Chunk objects, already scoped to one project."""
+    async def run(args: dict) -> list[Source]:
+        chunks = await search(_query_arg(args))
+        return [Source(c.source, c.chunk_index, c.text) for c in chunks]
+
+    return Tool(
+        name="search_documents",
+        description=(
+            'search_documents {"query": "..."}: semantic search over the documents '
+            "the user added to this project.  Returns the best-matching excerpts.  "
+            "Phrase the query like the text you hope to find."
+        ),
+        run=run,
+    )
+
+
+def web_search_tool(mcp: Any, limit: int = 5) -> Tool:
+    """Web search through mcp-server (SearXNG, Brave or DuckDuckGo)."""
+    async def run(args: dict) -> list[Source]:
+        try:
+            response = await mcp.call("web_search", {"query": _query_arg(args), "limit": limit})
+        except MCPError as exc:
+            raise ToolError(f"web search failed: {exc}") from exc
+        return [
+            Source(r.get("url", ""), 0, f"{r.get('title', '')}\n{r.get('snippet', '')}".strip())
+            for r in response.get("results", [])
+        ]
+
+    return Tool(
+        name="web_search",
+        description=(
+            'web_search {"query": "..."}: search the public web.  Use it for facts '
+            "that are not in the project's documents, or that change over time."
+        ),
+        run=run,
+    )
+
+
+def production_tools(deps: Any, project_id: str, web: bool) -> list[Tool]:
+    """The tools /research offers, bound to one project.  deps is a
+    chat_pipeline.ChatDeps; web adds web_search (the user's toggle)."""
+    import chat_pipeline  # local import: chat_pipeline doesn't depend on agent
+
+    tools = [document_search_tool(
+        lambda q: chat_pipeline.retrieve_documents(deps, project_id, q),
+    )]
+    if web:
+        tools.append(web_search_tool(deps.mcp))
+    return tools
+
+
+# ─── Limits and results ───────────────────────────────────────────────────────
+
+@dataclass
+class AgentLimits:
+    max_steps: int = 6
+    max_tokens: int = 60_000          # across every call in the run; 0 = no token budget
+    max_cost_usd: float = 0.0         # 0 = no dollar budget (also off when prices are 0)
+    input_price_per_million: float = 0.0
+    output_price_per_million: float = 0.0
+
+    @property
+    def prices_known(self) -> bool:
+        return self.input_price_per_million > 0 or self.output_price_per_million > 0
+
+    def cost_usd(self, usage: TokenUsage) -> float | None:
+        if not self.prices_known:
+            return None
+        return (
+            usage.prompt_tokens * self.input_price_per_million
+            + usage.completion_tokens * self.output_price_per_million
+        ) / 1_000_000
+
+
+@dataclass
+class Citation:
+    ref: int           # the [N] the answer cites
+    source: str
+    chunk_index: int
+    text: str
+
+
+@dataclass
+class AgentStep:
+    step: int
+    thought: str = ""
+    tool: str | None = None          # None for an answer or an unparseable reply
+    args: dict = field(default_factory=dict)
+    observation: str = ""            # what the model was told (cut to _TRACE_CHARS)
+    error: str | None = None
+    usage: TokenUsage = field(default_factory=TokenUsage)
+
+
+@dataclass
+class AgentResult:
+    answer: str
+    # answered | max_steps | budget | llm_error
+    stop_reason: str
+    citations: list[Citation]
+    steps: list[AgentStep]
+    usage: TokenUsage
+    cost_usd: float | None
+
+
+# ─── The prompt ───────────────────────────────────────────────────────────────
+
+def system_prompt(tools: list[Tool], max_steps: int) -> str:
+    tool_lines = "\n".join(f"- {t.description}" for t in tools)
+    return (
+        "You are a research assistant.  You answer the user's question by "
+        "using tools to look things up, one step at a time.\n\n"
+        "At every step, reply with exactly ONE JSON object and nothing else.  Either "
+        "use a tool:\n"
+        '  {"thought": "<why this step>", "tool": "<tool name>", "args": {...}}\n'
+        "or give your final answer:\n"
+        '  {"thought": "<why you can answer>", "answer": "<your answer>"}\n\n'
+        f"Tools:\n{tool_lines}\n\n"
+        "Rules:\n"
+        "1. Tool results come back numbered, e.g. [1], [2].  Numbers never change "
+        "   between steps.  Cite them in your answer, e.g. \"... in March [2].\"\n"
+        "2. Answer only from tool results.  If they do not contain the answer, "
+        "   say plainly that you could not find it.\n"
+        "3. If a search finds nothing useful, try different words.  Never repeat "
+        "   a query you already ran.\n"
+        f"4. You have at most {max_steps} steps in total, so answer as soon as "
+        "   you have enough."
+    )
+
+
+_FINAL_STEP_NOTE = (
+    "This is your last step.  Do not use a tool: reply with your final answer "
+    'now, as {"thought": "...", "answer": "..."}, using the results you have.'
+)
+
+
+def parse_action(text: str) -> dict:
+    """The JSON object in the model's reply.
+
+    Models often wrap JSON in ``` fences or add a sentence around it, so take
+    the first {...} that parses rather than requiring a pure JSON reply.
+    """
+    start = text.find("{")
+    while start != -1:
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(text[start:])
+        except json.JSONDecodeError:
+            start = text.find("{", start + 1)
+            continue
+        if isinstance(obj, dict):
+            return obj
+        start = text.find("{", start + 1)
+    raise ValueError("no JSON object in the reply")
+
+
+def _add(a: TokenUsage, b: TokenUsage) -> TokenUsage:
+    return TokenUsage(
+        a.prompt_tokens + b.prompt_tokens,
+        a.completion_tokens + b.completion_tokens,
+        a.total_tokens + b.total_tokens,
+    )
+
+
+# ─── The loop ─────────────────────────────────────────────────────────────────
+
+async def run_agent(
+    question: str,
+    tools: list[Tool],
+    llm: LLM,
+    limits: AgentLimits | None = None,
+) -> AgentResult:
+    """Run the tool loop for one question.  Reads only: nothing is saved."""
+    limits = limits or AgentLimits()
+    by_name = {t.name: t for t in tools}
+    messages: list[dict] = [
+        {"role": "system", "content": system_prompt(tools, limits.max_steps)},
+        {"role": "user", "content": question},
+    ]
+    citations: list[Citation] = []
+    ref_by_text: dict[str, int] = {}
+    steps: list[AgentStep] = []
+    usage = TokenUsage()
+    force_final = False
+
+    def result(answer: str, stop_reason: str) -> AgentResult:
+        return AgentResult(answer, stop_reason, citations, steps, usage, limits.cost_usd(usage))
+
+    def over_budget(projected: TokenUsage) -> bool:
+        if limits.max_tokens and projected.total_tokens > limits.max_tokens:
+            return True
+        cost = limits.cost_usd(projected)
+        return bool(limits.max_cost_usd and cost is not None and cost > limits.max_cost_usd)
+
+    for n in range(1, limits.max_steps + 1):
+        final = force_final or n == limits.max_steps
+        if final:
+            messages.append({"role": "user", "content": _FINAL_STEP_NOTE})
+
+        step = AgentStep(step=n)
+        steps.append(step)
+        try:
+            reply = await llm(messages)
+        except HTTPException as exc:
+            # Timeout, provider down, or a reply eaten by the token cap.
+            step.error = f"LLM error {exc.status_code}: {exc.detail}"
+            return result("", "llm_error")
+        step.usage = reply.usage
+        usage = _add(usage, reply.usage)
+        # Only the reply text goes back into the history.  (A reasoning
+        # model's hidden reasoning never reaches us: llm.py keeps content only.)
+        messages.append({"role": "assistant", "content": reply.text})
+
+        try:
+            action = parse_action(reply.text)
+        except ValueError:
+            action = None
+        if action is not None:
+            step.thought = str(action.get("thought", ""))
+
+        if action is not None and "answer" in action:
+            return result(str(action["answer"]), "answered")
+
+        if final:
+            # Told to answer and didn't.  Stop rather than spend more.
+            step.error = "did not answer on the final step"
+            return result("", "budget" if force_final else "max_steps")
+
+        # Work out what to tell the model next.
+        if action is None:
+            step.error = "reply was not a JSON object"
+            observation = (
+                "Your reply was not a JSON object.  Reply with exactly one JSON "
+                'object: {"thought": ..., "tool": ..., "args": {...}} or '
+                '{"thought": ..., "answer": ...}.'
+            )
+        elif action.get("tool") not in by_name:
+            step.tool = str(action.get("tool"))
+            step.error = "unknown tool"
+            observation = (
+                f"There is no tool called {action.get('tool')!r}.  "
+                f"Available tools: {', '.join(by_name)}."
+            )
+        else:
+            step.tool = action["tool"]
+            step.args = action.get("args") if isinstance(action.get("args"), dict) else {}
+            try:
+                found = await by_name[step.tool].run(step.args)
+            except ToolError as exc:
+                step.error = str(exc)
+                observation = f"{step.tool} failed: {exc}"
+            else:
+                observation = _number_sources(found, citations, ref_by_text, step.tool)
+
+        step.observation = observation[:_TRACE_CHARS]
+        messages.append({"role": "user", "content": observation})
+        logger.info("research step %d: tool=%s args=%s error=%s", n, step.tool, step.args, step.error)
+
+        # Budget: stop now if already over, or make the next step the last if
+        # one more call about the size of this one would cross the line.
+        if over_budget(usage):
+            return result("", "budget")
+        if over_budget(_add(usage, reply.usage)):
+            force_final = True
+
+    return result("", "max_steps")  # unreachable: the last step always returns
+
+
+def _number_sources(
+    found: list[Source],
+    citations: list[Citation],
+    ref_by_text: dict[str, int],
+    tool_name: str,
+) -> str:
+    """Give each result a citation number, reusing the number of a result the
+    model has already seen, and render them for the model."""
+    if not found:
+        return f"{tool_name} found nothing."
+    lines = []
+    for s in found:
+        ref = ref_by_text.get(s.text)
+        if ref is None:
+            ref = len(citations) + 1
+            ref_by_text[s.text] = ref
+            citations.append(Citation(ref, s.source, s.chunk_index, s.text))
+            lines.append(f"[{ref}] source: {s.source} (chunk {s.chunk_index})\n{s.text}")
+        else:
+            lines.append(f"[{ref}] (already shown above)")
+    return f"{tool_name} results:\n\n" + "\n\n".join(lines)
+

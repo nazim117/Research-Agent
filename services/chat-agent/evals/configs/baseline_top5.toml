@@ -1,0 +1,7 @@
+# Plain RAG with top_k = 5: the control for agent.toml.  The agent searches
+# about 1.6 times at 3 chunks each, so it sees roughly 5 chunks per question.
+# Comparing it only with baseline.toml (3 chunks) mixes "a loop" with "more
+# context"; this config gives plain RAG the same amount of context.
+chunk_size = 500
+chunk_overlap = 50
+top_k = 5

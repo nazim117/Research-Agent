@@ -50,6 +50,16 @@ class RunConfig:
     generate: bool = False
     judge: bool = False                 # faithfulness; requires generate
 
+    # How answers are produced.  "rag": production's /chat prompt with the
+    # top_k chunks for the question, one LLM call.  "agent": the /research
+    # loop (agent.py), which searches with queries of its own, top_k chunks
+    # per search, until it answers or hits a limit.  Agent mode always
+    # generates.  Web search is never offered in evals: results change from
+    # day to day and the judge only sees the documents.
+    mode: str = "rag"
+    agent_max_steps: int = 6
+    agent_max_tokens: int = 60_000      # token budget per question; 0 = off
+
     # Prices in USD per million tokens.  0 for local Ollama; set them to your
     # provider's prices to see what a config would cost in production.
     input_price_per_million: float = 0.0
@@ -81,9 +91,16 @@ def load_config(path: str | Path) -> RunConfig:
     if "dataset" in raw:
         raw["dataset"] = str((path.parent / raw["dataset"]).resolve())
     cfg = RunConfig(**raw)
+    if cfg.mode not in MODES:
+        raise ValueError(f"{path}: unknown mode {cfg.mode!r}; known: {sorted(MODES)}")
+    if cfg.mode == "agent":
+        cfg.generate = True
     if cfg.judge and not cfg.generate:
         raise ValueError(f"{path}: judge = true needs generate = true")
     return cfg
+
+
+MODES = {"rag", "agent"}
 
 
 # ─── Registries ───────────────────────────────────────────────────────────────

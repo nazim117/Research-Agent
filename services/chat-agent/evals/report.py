@@ -9,7 +9,8 @@ from pathlib import Path
 # retrieval-only run) print as "-".
 _METRIC_ROWS = [
     "recall@1", "recall@3", "recall@5", "mrr",
-    "faithfulness", "judge_errors", "tokens_answer", "tokens_judge",
+    "agent_recall", "mean_steps", "mean_searches", "stop_reasons",
+    "faithfulness", "judge_errors", "answer_errors", "tokens_answer", "tokens_judge",
     "cost_answer_usd", "cost_per_question_usd", "cost_judge_usd",
     "chunks_indexed", "mean_retrieval_ms", "mean_generation_ms", "seconds",
 ]
@@ -27,6 +28,8 @@ def _fmt(v, key: str = "") -> str:
         return "-"
     if isinstance(v, dict) and "total_tokens" in v:
         return f"{v['total_tokens']} ({v['prompt_tokens']} in / {v['completion_tokens']} out)"
+    if isinstance(v, dict):
+        return " ".join(f"{k}={n}" for k, n in sorted(v.items()))
     if isinstance(v, float):
         if key.endswith("_usd"):
             return f"${v:.6f}"          # per-question costs are fractions of a cent

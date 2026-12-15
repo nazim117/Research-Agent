@@ -29,6 +29,38 @@ Every run is saved to `evals/runs/<timestamp>_<config name>.json` with its
 full config, the dataset fingerprint, the git commit, the summary and every
 question's retrieved chunks. Runs stay local (`*.json` is gitignored).
 
+## Agent vs plain RAG
+
+`configs/agent.toml` sets `mode = "agent"`: answers come from the `/research`
+loop in `agent.py` instead of one `/chat`-style LLM call. The agent searches
+with queries of its own (top_k chunks per search, no web search) until it
+answers or hits `agent_max_steps` / `agent_max_tokens`. Run it next to the
+baseline to see what the loop buys and what it costs:
+
+```bash
+python -m evals run evals/configs/baseline.toml evals/configs/baseline_top5.toml evals/configs/agent.toml --judge --questions
+```
+
+`baseline_top5.toml` is the control: the agent sees about 5 chunks per
+question across its searches, so compare it with plain RAG given 5 chunks,
+not only with the 3-chunk baseline. Otherwise "more context" looks like
+"the loop helped".
+
+Agent runs add these rows:
+
+- **agent_recall:** recall over every chunk the agent saw across all its
+  searches. Not ranked, so not directly comparable with recall@k. It asks
+  whether the agent ever found the passages.
+- **mean_steps / mean_searches:** LLM calls and tool calls per question.
+- **stop_reasons:** how many questions ended `answered`, `max_steps`,
+  `budget` or `llm_error`. Anything but `answered` counts in `answer_errors`
+  and is not judged (an empty answer would otherwise score 1.0).
+
+The agent is judged against every chunk it saw, and its token count (and
+cost) is the sum over all its steps. The recall@k and MRR rows still score
+one search with the question's own words, so they are the same in both
+modes.
+
 ## The metrics, in plain terms
 
 **recall@k:** of the passages that answer a question, what fraction made it

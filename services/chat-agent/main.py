@@ -45,6 +45,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request as StarletteRequest
 from starlette.responses import Response as StarletteResponse
 
+import agent
 import briefing
 import chat_pipeline
 import env_config
@@ -244,6 +245,44 @@ class Citation(BaseModel):
     ref: int  # 1-based reference number matching [N] in the reply text.
     source: str  # The source label (e.g. "notes.md") — or a URL for web results.
     chunk_index: int  # Position of this chunk in the original document (0-based); 0 for web results.
+
+
+class ResearchRequest(BaseModel):
+    project_id: str
+    message: str
+    # Offer the agent the web_search tool.  The user decides whether the web
+    # is allowed; the agent decides whether to use it.
+    web_search: bool = False
+    # Lower the step limit for this request (cannot exceed RESEARCH_MAX_STEPS).
+    max_steps: int | None = Field(default=None, ge=1)
+
+
+class ResearchCitation(BaseModel):
+    ref: int
+    source: str
+    chunk_index: int
+
+
+class ResearchStep(BaseModel):
+    step: int
+    thought: str
+    tool: str | None
+    args: dict
+    observation: str
+    error: str | None
+    prompt_tokens: int
+    completion_tokens: int
+
+
+class ResearchResponse(BaseModel):
+    answer: str  # "" when the loop stopped without one (see stop_reason)
+    stop_reason: str  # answered | max_steps | budget | llm_error
+    citations: list[ResearchCitation]
+    steps: list[ResearchStep]  # the trace: what the agent did at each step
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    cost_usd: float | None  # null when LLM prices are not configured
 
 
 class ChatResponse(BaseModel):
@@ -984,6 +1023,58 @@ async def post_chat(req: ChatRequest) -> ChatResponse:
             Citation(ref=c.ref, source=c.source, chunk_index=c.chunk_index)
             for c in turn.citations
         ],
+    )
+
+
+@app.post("/research", response_model=ResearchResponse)
+async def post_research(req: ResearchRequest) -> ResearchResponse:
+    """Answer a question with the agent loop in agent.py: the model searches
+    the project's documents (and the web, if allowed) as many times as it
+    needs, within the step and budget limits, then answers.
+
+    Unlike /chat this is stateless: it reads no conversation history and
+    saves nothing to memory, so each question is researched from scratch.
+    """
+    await _require_project(req.project_id)
+
+    max_steps = settings.research_max_steps
+    if req.max_steps is not None:
+        max_steps = min(req.max_steps, max_steps)
+    limits = agent.AgentLimits(
+        max_steps=max_steps,
+        max_tokens=settings.research_max_tokens,
+        max_cost_usd=settings.research_max_cost_usd,
+        input_price_per_million=settings.llm_input_price_per_million,
+        output_price_per_million=settings.llm_output_price_per_million,
+    )
+    tools = agent.production_tools(_chat_deps(), req.project_id, web=req.web_search)
+    result = await agent.run_agent(req.message, tools, chat_with_usage, limits)
+
+    logger.info(
+        "research[%s]: stop=%s steps=%d tokens=%d cost=%s",
+        req.project_id, result.stop_reason, len(result.steps),
+        result.usage.total_tokens, result.cost_usd,
+    )
+    return ResearchResponse(
+        answer=result.answer,
+        stop_reason=result.stop_reason,
+        citations=[
+            ResearchCitation(ref=c.ref, source=c.source, chunk_index=c.chunk_index)
+            for c in result.citations
+        ],
+        steps=[
+            ResearchStep(
+                step=s.step, thought=s.thought, tool=s.tool, args=s.args,
+                observation=s.observation, error=s.error,
+                prompt_tokens=s.usage.prompt_tokens,
+                completion_tokens=s.usage.completion_tokens,
+            )
+            for s in result.steps
+        ],
+        prompt_tokens=result.usage.prompt_tokens,
+        completion_tokens=result.usage.completion_tokens,
+        total_tokens=result.usage.total_tokens,
+        cost_usd=result.cost_usd,
     )
 
 

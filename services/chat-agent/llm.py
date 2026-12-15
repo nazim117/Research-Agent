@@ -66,8 +66,14 @@ async def _chat_ollama(messages: list[dict]) -> tuple[str, dict]:
         "stream": False,
     }
     try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with httpx.AsyncClient(timeout=settings.llm_timeout_s) as client:
             r = await client.post(f"{settings.ollama_base_url}/api/chat", json=payload)
+    except httpx.TimeoutException as exc:
+        raise HTTPException(
+            504,
+            f"Ollama did not answer within {settings.llm_timeout_s:g}s. "
+            "Large local models may need a larger LLM_TIMEOUT_S.",
+        ) from exc
     except httpx.RequestError as exc:
         raise HTTPException(
             502, f"Cannot reach Ollama at {settings.ollama_base_url}: {exc}"

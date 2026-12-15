@@ -1,0 +1,11 @@
+# The /research agent (agent.py) on the same chunking and per-search top_k as
+# baseline.toml.  Each agent search returns top_k chunks, like production's
+# RAG_TOP_K, but the agent may search several times and so sees more chunks
+# in total.  Compare it with baseline_top5.toml too, to tell the gain from
+# the loop apart from the gain from more context.
+mode = "agent"
+chunk_size = 500
+chunk_overlap = 50
+top_k = 3
+agent_max_steps = 6
+agent_max_tokens = 60000
