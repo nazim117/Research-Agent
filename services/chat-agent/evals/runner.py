@@ -84,8 +84,12 @@ async def run_eval(cfg: RunConfig, deps: RunnerDeps, dataset: Dataset | None = N
             "documents": len(ds.documents),
         },
         "match_threshold": metrics.MATCH_THRESHOLD,
+        "min_match_chars": metrics.MIN_MATCH_CHARS,
         "llm": _llm_label() if cfg.generate else None,
-        "summary": summarize(cfg, rows, chunks_indexed, time.perf_counter() - started),
+        "summary": summarize(
+            cfg, rows, chunks_indexed, time.perf_counter() - started,
+            prices_known=_prices_known(cfg),
+        ),
         "questions": rows,
     }
 
@@ -149,7 +153,13 @@ async def _run_question(cfg, q, project_id, retriever, llm, judge_llm) -> dict:
     return row
 
 
-def summarize(cfg: RunConfig, rows: list[dict], chunks_indexed: int, seconds: float) -> dict:
+def summarize(
+    cfg: RunConfig,
+    rows: list[dict],
+    chunks_indexed: int,
+    seconds: float,
+    prices_known: bool = True,
+) -> dict:
     """Average the per-question scores into one row of numbers per run.
 
     recall and MRR average only answerable questions (they are undefined
@@ -171,14 +181,26 @@ def summarize(cfg: RunConfig, rows: list[dict], chunks_indexed: int, seconds: fl
     for k in cfg.recall_ks:
         summary[f"recall@{k}"] = metrics.mean([r["recall"][str(k)] for r in answerable])
 
+    def cost(usage: TokenUsage) -> float | None:
+        # A paid API with no prices in the config would otherwise report $0,
+        # which reads as "free" rather than "unknown".  Report None instead;
+        # the token counts are still saved, so cost can be worked out later.
+        if not prices_known:
+            return None
+        return metrics.cost_usd(usage, cfg.input_price_per_million, cfg.output_price_per_million)
+
+    if (cfg.generate or cfg.judge) and not prices_known:
+        summary["cost_note"] = (
+            "prices not set: add input/output_price_per_million to the config for this provider"
+        )
     if cfg.generate:
         answer_usage = _sum_usage(rows, "usage_answer")
         summary["mean_generation_ms"] = metrics.mean([r["generation_ms"] for r in rows])
         summary["tokens_answer"] = asdict(answer_usage)
-        summary["cost_answer_usd"] = metrics.cost_usd(
-            answer_usage, cfg.input_price_per_million, cfg.output_price_per_million,
+        summary["cost_answer_usd"] = cost(answer_usage)
+        summary["cost_per_question_usd"] = (
+            summary["cost_answer_usd"] / len(rows) if summary["cost_answer_usd"] is not None else None
         )
-        summary["cost_per_question_usd"] = summary["cost_answer_usd"] / len(rows)
     if cfg.judge:
         scored = [r["faithfulness"]["score"] for r in rows if r["faithfulness"]["score"] is not None]
         judge_usage = _sum_usage(rows, "usage_judge")
@@ -187,9 +209,7 @@ def summarize(cfg: RunConfig, rows: list[dict], chunks_indexed: int, seconds: fl
         summary["tokens_judge"] = asdict(judge_usage)
         # Kept apart from the answer cost: the judge is an eval expense, not
         # something a user's question would cost in production.
-        summary["cost_judge_usd"] = metrics.cost_usd(
-            judge_usage, cfg.input_price_per_million, cfg.output_price_per_million,
-        )
+        summary["cost_judge_usd"] = cost(judge_usage)
     return summary
 
 
@@ -231,6 +251,12 @@ def _git_commit() -> str | None:
         return out.stdout.strip() or None
     except Exception:
         return None
+
+
+def _prices_known(cfg: RunConfig) -> bool:
+    """False when the LLM is a paid API but the config has no prices for it."""
+    unpriced = cfg.input_price_per_million == 0 and cfg.output_price_per_million == 0
+    return not (unpriced and settings.llm_provider != "ollama")
 
 
 def _llm_label() -> str:

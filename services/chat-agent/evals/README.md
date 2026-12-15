@@ -21,7 +21,7 @@ From `services/chat-agent`, with Qdrant and the embeddings service up
 python -m evals check                                      # validate the dataset
 python -m evals run evals/configs/baseline.toml            # retrieval only: seconds, no LLM
 python -m evals run evals/configs/*.toml --questions       # several configs, side by side
-python -m evals run evals/configs/baseline.toml --judge    # + answers and faithfulness (needs the LLM; slow on local llama3)
+python -m evals run evals/configs/baseline.toml --judge    # + answers and faithfulness (calls the configured LLM)
 python -m evals compare evals/runs/A.json evals/runs/B.json --questions
 ```
 
@@ -51,9 +51,17 @@ low. The judge is itself an LLM and can be wrong, which is why every claim
 and verdict is saved in the run file so you can read them.
 
 **cost:** prompt and completion tokens from `llm.chat_with_usage`, times the
-per-million-token prices in the config (0 by default, for local Ollama).
-Answer cost and judge cost are kept apart: only the first is what a user's
-question would cost in production.
+per-million-token prices in the config. Answer cost and judge cost are kept
+apart: only the first is what a user's question would cost in production.
+Prices default to 0, which is right for local Ollama. With a paid provider
+(`LLM_PROVIDER=openai_compatible`) and no prices set, cost is reported as
+unknown (`-`) rather than $0, and the token counts are still saved.
+
+`--generate` and `--judge` use whichever LLM `LLM_PROVIDER` configures, so on
+a paid API they cost real money: about 2 calls per question with `--judge`.
+The judge is the same model as the answerer unless `RunnerDeps.judge_llm`
+says otherwise; a model grading its own answers is a known weak spot of
+LLM-as-judge.
 
 ## Why passages are labeled by text, not chunk id
 
@@ -64,7 +72,8 @@ works for every config.
 
 A retrieved chunk counts as carrying a passage when they share a contiguous
 run of text at least half as long as the *shorter* of the two
-(`metrics.MATCH_THRESHOLD`). That way a big chunk that contains the whole
+(`metrics.MATCH_THRESHOLD`), and at least 40 characters long
+(`MIN_MATCH_CHARS`, so a tiny leftover chunk can't count). That way a big chunk that contains the whole
 passage matches, a small chunk that lies inside a long passage matches, and a
 chunk that only clips the first few words doesn't. The loader also checks
 that every passage really appears in its document, so a typo fails at load

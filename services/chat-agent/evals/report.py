@@ -9,7 +9,7 @@ from pathlib import Path
 # retrieval-only run) print as "-".
 _METRIC_ROWS = [
     "recall@1", "recall@3", "recall@5", "mrr",
-    "faithfulness", "judge_errors",
+    "faithfulness", "judge_errors", "tokens_answer", "tokens_judge",
     "cost_answer_usd", "cost_per_question_usd", "cost_judge_usd",
     "chunks_indexed", "mean_retrieval_ms", "mean_generation_ms", "seconds",
 ]
@@ -25,6 +25,8 @@ def load_run(path: str | Path) -> dict:
 def _fmt(v, key: str = "") -> str:
     if v is None:
         return "-"
+    if isinstance(v, dict) and "total_tokens" in v:
+        return f"{v['total_tokens']} ({v['prompt_tokens']} in / {v['completion_tokens']} out)"
     if isinstance(v, float):
         if key.endswith("_usd"):
             return f"${v:.6f}"          # per-question costs are fractions of a cent
@@ -59,6 +61,9 @@ def compare(runs: list[dict], per_question: bool = False) -> str:
         if any(v is not None for v in vals):
             metric_rows.append([key, *(_fmt(v, key) for v in vals)])
     out.append(_table(["metric", *names], metric_rows))
+    for r in runs:
+        if note := r["summary"].get("cost_note"):
+            out.append(f"{r['config']['name']}: {note}")
 
     keys = sorted({k for r in runs for k in r["config"]} - _SKIP_CONFIG - {"name"})
     diff_rows = [

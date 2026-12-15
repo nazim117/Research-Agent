@@ -39,14 +39,27 @@ from llm import LLMResult, TokenUsage
 # 0.5 is a judgment call; it is saved with every run so runs stay comparable.
 MATCH_THRESHOLD = 0.5
 
+# ...and the shared run must also be at least this many characters (or the
+# whole passage, if the passage is shorter).  Without this floor, the ratio
+# above would let a tiny leftover chunk — chunk_text's last piece can be a few
+# characters long — score 1.0 just by sitting inside a passage, which would
+# flatter small-chunk configs.
+MIN_MATCH_CHARS = 40
+
+
+def _longest_shared_run(a: str, b: str) -> int:
+    """Length of the longest piece of text that appears in both a and b."""
+    if not a or not b:
+        return 0
+    return SequenceMatcher(None, a, b, autojunk=False).find_longest_match(0, len(a), 0, len(b)).size
+
 
 def overlap_ratio(passage: str, chunk: str) -> float:
     """Longest shared run of text, divided by the length of the shorter text."""
     a, b = normalize(passage), normalize(chunk)
     if not a or not b:
         return 0.0
-    m = SequenceMatcher(None, a, b, autojunk=False).find_longest_match(0, len(a), 0, len(b))
-    return m.size / min(len(a), len(b))
+    return _longest_shared_run(a, b) / min(len(a), len(b))
 
 
 def chunk_matches(
@@ -56,7 +69,13 @@ def chunk_matches(
     threshold: float = MATCH_THRESHOLD,
 ) -> bool:
     """True if this retrieved chunk carries (enough of) this expected passage."""
-    return chunk_source == passage.source and overlap_ratio(passage.text, chunk_text) >= threshold
+    if chunk_source != passage.source:
+        return False
+    a, b = normalize(passage.text), normalize(chunk_text)
+    if not a or not b:
+        return False
+    run = _longest_shared_run(a, b)
+    return run / min(len(a), len(b)) >= threshold and run >= min(len(a), MIN_MATCH_CHARS)
 
 
 @dataclass

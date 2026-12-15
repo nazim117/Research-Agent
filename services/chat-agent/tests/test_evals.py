@@ -114,7 +114,7 @@ def test_chunk_containing_whole_passage_matches():
 def test_small_chunk_inside_a_long_passage_matches():
     # Chunk is smaller than the passage: it can never contain it, but it lies
     # entirely inside it, so it still carries the answer.
-    assert metrics.chunk_matches(PASSAGE, "a.md", "value size is 64 KB. Larger values")
+    assert metrics.chunk_matches(PASSAGE, "a.md", "value size is 64 KB. Larger values must be split")
 
 
 def test_passage_split_across_two_chunks_matches_the_bigger_half():
@@ -321,3 +321,22 @@ async def test_judge_retries_once_after_an_unusable_reply():
     f = await metrics.judge_faithfulness(llm, ["ctx"], "answer")
     assert f.score == 1.0 and f.error is None
     assert f.usage.total_tokens == 30, "both attempts are paid for, so both are counted"
+
+
+def test_tiny_leftover_chunk_inside_a_passage_does_not_match():
+    # chunk_text's last piece can be a few characters long; it lies inside the
+    # passage (ratio 1.0) but carries almost none of it.
+    assert not metrics.chunk_matches(PASSAGE, "a.md", "split by the")
+
+
+async def test_paid_provider_without_prices_reports_unknown_cost(fake_embed, monkeypatch):
+    from config import settings
+    monkeypatch.setattr(settings, "llm_provider", "openai_compatible")
+
+    async def llm(_messages):
+        return LLMResult("answer", TokenUsage(10, 5, 15))
+
+    cfg = RunConfig(name="t", chunk_size=60, chunk_overlap=10, recall_ks=[1], generate=True)
+    s = (await run_eval(cfg, RunnerDeps(vstore=FakeVectorStore(), llm=llm), dataset=TINY))["summary"]
+    assert s["cost_answer_usd"] is None and "cost_note" in s
+    assert s["tokens_answer"]["total_tokens"] == 45
