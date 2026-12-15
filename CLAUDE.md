@@ -54,6 +54,16 @@ pytest tests/ -m integration                       # needs Qdrant/Ollama/mcp-ser
 pytest tests/test_llm.py::test_name -v             # single test
 ```
 
+RAG evals (`evals/`, see `evals/README.md`) measure retrieval/answer quality
+rather than correctness; they need Qdrant + embeddings, and `--judge` the LLM:
+
+```bash
+python -m evals check                                   # validate the labeled dataset
+python -m evals run evals/configs/*.toml --questions    # retrieval-only runs, compared
+python -m evals run evals/configs/baseline.toml --judge # + answers and faithfulness
+python -m evals compare evals/runs/A.json evals/runs/B.json
+```
+
 Test tiers are pytest markers (`pytest.ini`): each `integration` test hits
 exactly one real dependency and `pytest.skip()`s via fixtures in
 `tests/conftest.py` (`qdrant_up`, `ollama_up`, …) when it's unreachable, so

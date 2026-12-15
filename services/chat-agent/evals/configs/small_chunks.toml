@@ -1,0 +1,4 @@
+# Smaller chunks: more precise matches, but a passage may be split across two.
+chunk_size = 250
+chunk_overlap = 50
+top_k = 3

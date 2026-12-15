@@ -1,0 +1,202 @@
+# Starter eval dataset: four short documents about a fictional storage team.
+#
+# Everything here is made up on purpose. A model cannot answer these questions
+# from its training data, so a correct answer has to come from retrieval, and
+# a wrong one points at retrieval or generation rather than at prior knowledge.
+#
+# The corpus has deliberate look-alikes: Bluebell DB and PebbleKV both talk
+# about WALs, bloom filters, transactions and Raspberry Pi benchmarks. A
+# retriever that only matches keywords will mix them up.
+#
+# Format
+# ------
+# [[documents]]     one per document: `source` is the label it is ingested
+#                   under (what Chunk.source will say); `path` is relative to
+#                   this file.
+# [[questions]]     id, question, optional reference_answer, and zero or more
+# [[questions.expected]]  passages that answer it: `source` + `text`.
+#
+# Expected passages are labeled by their TEXT, copied from the document, not
+# by chunk number. Chunk numbers change every time chunk size or overlap
+# changes; the text does not. The loader checks that every passage really
+# appears in its document (ignoring case and line breaks), so a typo fails
+# loudly instead of silently scoring 0.
+#
+# A question with no expected passages is "unanswerable": the documents do
+# not contain the answer. It is left out of recall/MRR, but it is still
+# generated and judged, which checks that the model says so instead of
+# inventing an answer.
+
+name = "meadow"
+description = "Fictional storage team: two databases, a meeting, a handbook"
+
+[[documents]]
+source = "bluebell.md"
+path = "../../../tests/fixtures/sample.md"   # reuses the integration-test fixture
+
+[[documents]]
+source = "pebblekv.md"
+path = "corpus/pebblekv.md"
+
+[[documents]]
+source = "meeting-2026-03-04.md"
+path = "corpus/meeting-2026-03-04.md"
+
+[[documents]]
+source = "handbook.md"
+path = "corpus/handbook.md"
+
+# ─── Bluebell DB ──────────────────────────────────────────────────────────────
+
+[[questions]]
+id = "q01"
+question = "How does Bluebell DB keep data safe if the process crashes in the middle of a write?"
+reference_answer = "Every write goes to an append-only write-ahead log first, and the WAL replays missing operations on restart."
+[[questions.expected]]
+source = "bluebell.md"
+text = "Every write is recorded in an append-only log before being applied to the main store. This guarantees durability: if the process crashes mid-write, the WAL can replay the missing operations on restart."
+
+[[questions]]
+id = "q02"
+question = "What is the largest value I can store in Bluebell DB?"
+reference_answer = "64 KB; larger values must be split by the caller."
+[[questions.expected]]
+source = "bluebell.md"
+text = "The maximum value size is 64 KB. Larger values must be split by the caller."
+
+[[questions]]
+id = "q03"
+question = "How many random reads per second does Bluebell DB do on a Raspberry Pi 4?"
+reference_answer = "42,000 ops/sec."
+[[questions.expected]]
+source = "bluebell.md"
+text = "On a Raspberry Pi 4 with a USB SSD: - Sequential reads: 180,000 ops/sec - Random reads: 42,000 ops/sec"
+
+[[questions]]
+id = "q04"
+question = "Can I update several keys atomically in Bluebell DB?"
+reference_answer = "No. Each single write is atomic, but there are no multi-key transactions or compare-and-swap; you need your own locking layer."
+[[questions.expected]]
+source = "bluebell.md"
+text = "Bluebell DB does not support transactions spanning multiple keys. Each write is atomic, but there is no multi-key compare-and-swap."
+
+# ─── PebbleKV (look-alikes of the Bluebell questions) ─────────────────────────
+
+[[questions]]
+id = "q05"
+question = "How does PebbleKV handle transactions over multiple keys?"
+reference_answer = "Optimistic concurrency control: commits fail with ErrConflict if a read key changed, and the caller retries. Limited to 1,000 keys."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "PebbleKV supports multi-key transactions through optimistic concurrency control. A transaction records the version of every key it reads; at commit time, if any of those versions changed, the commit fails with `ErrConflict` and the caller retries."
+
+[[questions]]
+id = "q06"
+question = "Which is faster for random reads, Bluebell DB or PebbleKV, and by how much?"
+reference_answer = "Bluebell DB, about 35% faster (42,000 vs 31,000 random reads/sec)."
+[[questions.expected]]
+source = "bluebell.md"
+text = 'Competing store "PebbleKV" achieved 31,000 random reads/sec on the same hardware, making Bluebell DB approximately 35% faster for random read workloads.'
+
+[[questions]]
+id = "q07"
+question = "Why does PebbleKV have higher sequential write throughput than Bluebell DB?"
+reference_answer = "Its writes skip the log and go straight into the memtable."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "PebbleKV's sequential write throughput is higher than Bluebell DB's because writes skip the log and land directly in the memtable."
+
+[[questions]]
+id = "q08"
+question = "How much data can PebbleKV lose in a crash?"
+reference_answer = "Up to 32 MB of recent writes (one memtable), unless the optional journal is enabled."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "Durability comes from fsyncing the memtable flush, which means up to 32 MB of recent writes can be lost if the process crashes."
+
+# ─── Meeting notes ────────────────────────────────────────────────────────────
+
+[[questions]]
+id = "q09"
+question = "When is Bluebell 1.4 going to ship now?"
+reference_answer = "10 April, with WAL compaction included."
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "The team agreed to move the 1.4 release to 10 April and ship WAL compaction in it rather than splitting it into a 1.5 release."
+
+[[questions]]
+id = "q10"
+question = "What caused the bloom filters to use so much memory?"
+reference_answer = "Deleted keys are still counted when the filter estimates its false-positive rate."
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "The root cause is that deleted keys are still counted when the filter estimates its false-positive rate."
+
+[[questions]]
+id = "q11"
+question = "What is Ruben responsible for?"
+reference_answer = "Writing and publishing a documentation page on splitting large values across several keys, before 1.4."
+# Two passages, in different parts of the notes: full recall needs both.
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "Ruben will write a documentation page showing how to split large values across several keys."
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = 'Ruben: publish the "splitting large values" documentation page before 1.4.'
+
+[[questions]]
+id = "q12"
+question = "What happens if WAL compaction is not merged by 27 March?"
+reference_answer = "Priya cuts it from 1.4 and ships on the planned date instead of moving the date again."
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "If it is not merged by 27 March, Priya will cut it from 1.4 and ship the release without it, rather than moving the date a second time."
+
+# ─── Handbook ─────────────────────────────────────────────────────────────────
+
+[[questions]]
+id = "q13"
+question = "How fast does the on-call engineer have to respond to a page?"
+reference_answer = "Within 15 minutes during working hours, 30 minutes outside them."
+[[questions.expected]]
+source = "handbook.md"
+text = "The on-call engineer must acknowledge a page within 15 minutes during working hours and within 30 minutes outside them."
+
+[[questions]]
+id = "q14"
+question = "How many reviews does a change to the WAL need before it can merge?"
+reference_answer = "Two approvals, one of them from Priya or Tomasz."
+[[questions.expected]]
+source = "handbook.md"
+text = "Changes that touch the on-disk format, the WAL, or the public API need two approvals, and one of them must come from Priya or Tomasz."
+
+[[questions]]
+id = "q15"
+question = "Are we allowed to release on a Friday?"
+reference_answer = "Normal releases are cut on Thursdays, never Fridays; security patch releases may go out any day."
+[[questions.expected]]
+source = "handbook.md"
+text = "Releases are cut from the main branch on a Thursday, never on a Friday, so that problems surface while the whole team is around."
+[[questions.expected]]
+source = "handbook.md"
+text = "Patch releases for security issues may go out on any day."
+
+[[questions]]
+id = "q16"
+question = "Why is the Raspberry Pi 4 test rig considered a risk?"
+reference_answer = "It is the only benchmark hardware and its USB SSD is reporting wear warnings."
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "it is the only hardware the benchmarks run on, and its USB SSD has started reporting wear warnings."
+
+# ─── Unanswerable: the documents do not say ───────────────────────────────────
+
+[[questions]]
+id = "q17"
+question = "What programming language is PebbleKV written in?"
+reference_answer = "The documents do not say."
+
+[[questions]]
+id = "q18"
+question = "Who founded Meadow Systems?"
+reference_answer = "The documents do not say."

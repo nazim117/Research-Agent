@@ -1,0 +1,103 @@
+# Turn saved run records into side-by-side tables.
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+# Summary rows to show, in order.  Missing ones (e.g. faithfulness on a
+# retrieval-only run) print as "-".
+_METRIC_ROWS = [
+    "recall@1", "recall@3", "recall@5", "mrr",
+    "faithfulness", "judge_errors", "tokens_answer", "tokens_judge",
+    "cost_answer_usd", "cost_per_question_usd", "cost_judge_usd",
+    "chunks_indexed", "mean_retrieval_ms", "mean_generation_ms", "seconds",
+]
+
+# Config keys that never differ in an interesting way.
+_SKIP_CONFIG = {"dataset"}
+
+
+def load_run(path: str | Path) -> dict:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _fmt(v, key: str = "") -> str:
+    if v is None:
+        return "-"
+    if isinstance(v, dict) and "total_tokens" in v:
+        return f"{v['total_tokens']} ({v['prompt_tokens']} in / {v['completion_tokens']} out)"
+    if isinstance(v, float):
+        if key.endswith("_usd"):
+            return f"${v:.6f}"          # per-question costs are fractions of a cent
+        return f"{v:.4f}" if abs(v) <= 1 else f"{v:.1f}"
+    return str(v)
+
+
+def _table(header: list[str], rows: list[list[str]]) -> str:
+    widths = [max(len(r[i]) for r in [header, *rows]) for i in range(len(header))]
+
+    def line(r: list[str]) -> str:
+        return "  ".join(c.ljust(w) for c, w in zip(r, widths, strict=True)).rstrip()
+
+    return "\n".join([line(header), line(["-" * w for w in widths]), *map(line, rows)])
+
+
+def compare(runs: list[dict], per_question: bool = False) -> str:
+    """Metrics side by side, then only the config keys that differ."""
+    names = [r["config"]["name"] for r in runs]
+    out: list[str] = []
+
+    fingerprints = {r["dataset"]["fingerprint"] for r in runs}
+    if len(fingerprints) > 1:
+        out.append(
+            "WARNING: these runs used different datasets (fingerprints "
+            f"{', '.join(sorted(fingerprints))}); their scores are not directly comparable.\n"
+        )
+
+    metric_rows = []
+    for key in _METRIC_ROWS:
+        vals = [r["summary"].get(key) for r in runs]
+        if any(v is not None for v in vals):
+            metric_rows.append([key, *(_fmt(v, key) for v in vals)])
+    out.append(_table(["metric", *names], metric_rows))
+    for r in runs:
+        if note := r["summary"].get("cost_note"):
+            out.append(f"{r['config']['name']}: {note}")
+
+    keys = sorted({k for r in runs for k in r["config"]} - _SKIP_CONFIG - {"name"})
+    diff_rows = [
+        [k, *(_fmt(r["config"].get(k)) for r in runs)]
+        for k in keys
+        if len({json.dumps(r["config"].get(k), sort_keys=True) for r in runs}) > 1
+    ]
+    if diff_rows:
+        out.append("\nconfig differences:\n" + _table(["setting", *names], diff_rows))
+
+    if per_question:
+        out.append("\n" + per_question_table(runs))
+    return "\n".join(out)
+
+
+def per_question_table(runs: list[dict]) -> str:
+    """Reciprocal rank per question per run: shows WHICH questions a change
+    helped or hurt, which the averages hide."""
+    names = [r["config"]["name"] for r in runs]
+    by_run = [{q["id"]: q for q in r["questions"]} for r in runs]
+    ids = list(by_run[0])
+    rows = []
+    for qid in ids:
+        cells = []
+        for qs in by_run:
+            q = qs.get(qid)
+            if q is None:
+                cells.append("missing")
+            elif not q["answerable"]:
+                f = (q.get("faithfulness") or {}).get("score")
+                cells.append(f"n/a (faith {_fmt(f)})" if f is not None else "n/a")
+            else:
+                cells.append(_fmt(q["reciprocal_rank"]))
+        rows.append([qid, *cells])
+    return "reciprocal rank per question (1 = relevant chunk ranked first, 0 = not retrieved):\n" + _table(
+        ["question", *names], rows,
+    )
