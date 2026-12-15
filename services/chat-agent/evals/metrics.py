@@ -202,8 +202,8 @@ async def judge_faithfulness(
     ]
     # Ask up to `attempts` times.  A judge reply can be unusable for reasons
     # that have nothing to do with the answer: prose instead of JSON, or (with
-    # reasoning models) the token cap in llm.py being spent on thinking so the
-    # JSON comes back cut off or empty.  One retry fixes most of these; what
+    # reasoning models) a cut-off reply when LLM_MAX_TOKENS is set too low for
+    # the thinking plus the JSON.  One retry fixes most of these; what
     # still fails is recorded as an error rather than guessed at.
     usage = TokenUsage()
     error = ""

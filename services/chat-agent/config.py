@@ -42,6 +42,18 @@ class Settings(BaseSettings):
     openai_model: str = ""
     openai_provider_label: str = "openai-compatible"
 
+    # Most output tokens one completion may produce.  Reasoning models
+    # (DeepSeek in thinking mode, OpenAI o-series, ...) count their hidden
+    # reasoning against this cap too, so a small value can be spent entirely
+    # on thinking and leave an empty reply.  The old hard-coded 1024 did
+    # exactly that.  0 means "send no cap" and use the provider's own default.
+    llm_max_tokens: int = 8192
+
+    # Seconds to wait for one completion.  More output (and reasoning) takes
+    # longer to generate, so raising llm_max_tokens without raising this just
+    # turns an empty reply into a timeout.
+    llm_timeout_s: float = 120.0
+
     # Path to the SQLite database file.  In Docker this is usually a mounted volume
     # (e.g. /data/chat.db) so the data survives container restarts.
     sqlite_path: str = "chat.db"
