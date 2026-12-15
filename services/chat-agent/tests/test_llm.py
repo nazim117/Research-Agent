@@ -78,9 +78,12 @@ async def test_openai_compatible_returns_content():
         s.openai_api_key = "ghp_test"
         s.openai_model = "openai/gpt-4o-mini"
         s.openai_provider_label = "GitHub Models"
+        s.llm_max_tokens = 8192
+        s.llm_timeout_s = 120.0
         result = await llm_module._chat_openai_compatible(MESSAGES)
-    # _chat_openai_compatible returns (reply, usage) tuple.
+    # _chat_openai_compatible returns (reply, usage, truncated).
     assert result[0] == "hi from openai-compatible"
+    assert result[2] is False
 
 
 @pytest.mark.asyncio
@@ -94,9 +97,116 @@ async def test_openai_compatible_502_on_non_200():
         s.openai_api_key = "bad-key"
         s.openai_model = "openai/gpt-4o-mini"
         s.openai_provider_label = "GitHub Models"
+        s.llm_max_tokens = 8192
+        s.llm_timeout_s = 120.0
         with pytest.raises(HTTPException) as exc:
             await llm_module._chat_openai_compatible(MESSAGES)
     assert exc.value.status_code == 502
+
+
+# ─── Output-token cap and timeout (LLM_MAX_TOKENS / LLM_TIMEOUT_S) ────────────
+
+def _openai_settings(s, max_tokens=8192, timeout=120.0):
+    s.llm_provider = "openai_compatible"
+    s.openai_base_url = "https://api.deepseek.com/v1"
+    s.openai_api_key = "sk-test"
+    s.openai_model = "deepseek-chat"
+    s.openai_provider_label = "DeepSeek"
+    s.llm_max_tokens = max_tokens
+    s.llm_timeout_s = timeout
+
+
+def _choice_response(content, finish_reason="stop", reasoning=None) -> MagicMock:
+    message = {"role": "assistant", "content": content}
+    if reasoning is not None:
+        message["reasoning_content"] = reasoning
+    return _mock_response(200, {
+        "choices": [{"message": message, "finish_reason": finish_reason}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 50, "total_tokens": 60},
+    })
+
+
+async def _call_openai(response, **settings_kw):
+    """Run _chat_openai_compatible against one canned response; return
+    (result, the JSON payload sent, the kwargs AsyncClient was built with)."""
+    with patch("llm.httpx.AsyncClient") as client_cls, patch("llm.settings") as s:
+        _openai_settings(s, **settings_kw)
+        post = AsyncMock(return_value=response)
+        client_cls.return_value.__aenter__.return_value.post = post
+        result = await llm_module._chat_openai_compatible(MESSAGES)
+    return result, post.call_args.kwargs["json"], client_cls.call_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_openai_sends_configured_max_tokens():
+    _, payload, _ = await _call_openai(_choice_response("ok"), max_tokens=4000)
+    assert payload["max_tokens"] == 4000
+
+
+@pytest.mark.asyncio
+async def test_openai_max_tokens_zero_sends_no_cap():
+    _, payload, _ = await _call_openai(_choice_response("ok"), max_tokens=0)
+    assert "max_tokens" not in payload
+
+
+@pytest.mark.asyncio
+async def test_openai_uses_configured_timeout():
+    _, _, client_kwargs = await _call_openai(_choice_response("ok"), timeout=300.0)
+    assert client_kwargs["timeout"] == 300.0
+
+
+@pytest.mark.asyncio
+async def test_openai_timeout_raises_504_naming_the_setting():
+    import httpx
+    with patch("llm.httpx.AsyncClient") as client_cls, patch("llm.settings") as s:
+        _openai_settings(s, timeout=5.0)
+        client_cls.return_value.__aenter__.return_value.post = AsyncMock(
+            side_effect=httpx.ReadTimeout("slow")
+        )
+        with pytest.raises(HTTPException) as exc:
+            await llm_module._chat_openai_compatible(MESSAGES)
+    assert exc.value.status_code == 504
+    assert "LLM_TIMEOUT_S" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_openai_reasoning_ate_whole_budget_raises_clear_error():
+    """The original bug: all tokens spent on reasoning, content null."""
+    resp = _choice_response(None, finish_reason="length", reasoning="Let me think... " * 100)
+    with pytest.raises(HTTPException) as exc:
+        await _call_openai(resp, max_tokens=1024)
+    assert exc.value.status_code == 502
+    assert "LLM_MAX_TOKENS" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_openai_cut_off_reply_is_returned_and_flagged():
+    (reply, _, truncated), _, _ = await _call_openai(
+        _choice_response("The answer is part", finish_reason="length")
+    )
+    assert reply == "The answer is part"
+    assert truncated is True
+
+
+@pytest.mark.asyncio
+async def test_openai_reasoning_content_is_not_part_of_reply():
+    (reply, usage, truncated), _, _ = await _call_openai(
+        _choice_response("42", reasoning="6 times 7 is 42")
+    )
+    assert reply == "42"
+    assert truncated is False
+    assert usage["completion_tokens"] == 50
+
+
+@pytest.mark.asyncio
+async def test_chat_with_usage_carries_truncated_flag():
+    with (
+        patch("llm._chat_openai_compatible", new_callable=AsyncMock, return_value=("cut", {}, True)),
+        patch("llm.settings") as s,
+    ):
+        s.llm_provider = "openai_compatible"
+        result = await chat_with_usage(MESSAGES)
+    assert result.truncated is True
 
 
 # ─── Dispatcher ───────────────────────────────────────────────────────────────
@@ -113,8 +223,8 @@ async def test_dispatcher_routes_ollama():
 
 @pytest.mark.asyncio
 async def test_dispatcher_routes_openai_compatible():
-    # _chat_openai_compatible returns (reply, usage) — mock must match.
-    with patch("llm._chat_openai_compatible", new_callable=AsyncMock, return_value=("cloud-reply", {})) as mock_fn, patch("llm.settings") as s:
+    # _chat_openai_compatible returns (reply, usage, truncated) — mock must match.
+    with patch("llm._chat_openai_compatible", new_callable=AsyncMock, return_value=("cloud-reply", {}, False)) as mock_fn, patch("llm.settings") as s:
         s.llm_provider = "openai_compatible"
         result = await chat(MESSAGES)
     mock_fn.assert_called_once_with(MESSAGES)
@@ -149,7 +259,7 @@ async def test_chat_with_usage_returns_text_and_usage_ollama():
 async def test_chat_with_usage_returns_text_and_usage_openai_compatible():
     usage = {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}
     with (
-        patch("llm._chat_openai_compatible", new_callable=AsyncMock, return_value=("yo", usage)),
+        patch("llm._chat_openai_compatible", new_callable=AsyncMock, return_value=("yo", usage, False)),
         patch("llm.settings") as s,
     ):
         s.llm_provider = "openai_compatible"

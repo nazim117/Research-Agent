@@ -11,12 +11,15 @@
 # the service.
 
 import dataclasses
+import logging
 from dataclasses import dataclass
 
 import httpx
 from fastapi import HTTPException
 
 from config import settings
+
+log = logging.getLogger(__name__)
 
 # ─── Result types ──────────────────────────────────────────────────────────────
 
@@ -39,9 +42,14 @@ class TokenUsage:
 
 @dataclass
 class LLMResult:
-    """A completion's reply text plus the tokens it cost."""
+    """A completion's reply text plus the tokens it cost.
+
+    truncated is True when the model stopped because it hit the output-token
+    cap (finish_reason "length"), so the text may end mid-sentence.
+    """
     text: str
     usage: TokenUsage = dataclasses.field(default_factory=TokenUsage)
+    truncated: bool = False
 
 
 # ─── Backend implementations ──────────────────────────────────────────────────
@@ -81,36 +89,61 @@ async def _chat_ollama(messages: list[dict]) -> tuple[str, dict]:
     return reply, usage
 
 
-async def _chat_openai_compatible(messages: list[dict]) -> tuple[str, dict]:
+async def _chat_openai_compatible(messages: list[dict]) -> tuple[str, dict, bool]:
     """Call any OpenAI-compatible /chat/completions endpoint.
 
-    Returns (reply_text, usage_dict) where usage_dict has prompt_tokens,
-    completion_tokens, and total_tokens (direct from the API response).
+    Returns (reply_text, usage_dict, truncated) where usage_dict has
+    prompt_tokens, completion_tokens, and total_tokens (direct from the API
+    response) and truncated is True when the output-token cap was hit.
     """
     payload = {
         "model": settings.openai_model,
         "messages": messages,
-        "max_tokens": 1024,
     }
+    # LLM_MAX_TOKENS=0 sends no cap, leaving the provider's default in charge.
+    if settings.llm_max_tokens > 0:
+        payload["max_tokens"] = settings.llm_max_tokens
     headers = {
         "Authorization": f"Bearer {settings.openai_api_key}",
         "Content-Type": "application/json",
     }
     label = settings.openai_provider_label
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=settings.llm_timeout_s) as client:
             r = await client.post(
                 f"{settings.openai_base_url}/chat/completions",
                 json=payload,
                 headers=headers,
             )
+    except httpx.TimeoutException as exc:
+        raise HTTPException(
+            504,
+            f"{label} did not answer within {settings.llm_timeout_s:g}s. "
+            "Long or reasoning-heavy replies may need a larger LLM_TIMEOUT_S.",
+        ) from exc
     except httpx.RequestError as exc:
         raise HTTPException(502, f"Cannot reach {label}: {exc}") from exc
     if r.status_code != 200:
         raise HTTPException(502, f"{label} returned {r.status_code}: {r.text}")
 
     body = r.json()
-    reply = body["choices"][0]["message"]["content"]
+    choice = body["choices"][0]
+    # Reasoning models return their thinking in a separate field
+    # (reasoning_content) and may leave content null when the cap ran out
+    # before the answer began, so treat null as "".
+    reply = choice["message"].get("content") or ""
+    truncated = choice.get("finish_reason") == "length"
+    if truncated and not reply:
+        # The whole budget went on reasoning.  Returning "" would look like a
+        # model that chose to say nothing; say what actually happened.
+        raise HTTPException(
+            502,
+            f"{label} used all {settings.llm_max_tokens} output tokens before "
+            "writing a reply (reasoning models spend tokens thinking first). "
+            "Raise LLM_MAX_TOKENS.",
+        )
+    if truncated:
+        log.warning("LLM reply cut off at the %s-token cap", settings.llm_max_tokens)
 
     # The usage field is always present in conformant OpenAI-compatible APIs.
     # We default to 0 for any missing subfield rather than crashing so that
@@ -121,7 +154,7 @@ async def _chat_openai_compatible(messages: list[dict]) -> tuple[str, dict]:
         "completion_tokens": raw_usage.get("completion_tokens", 0),
         "total_tokens": raw_usage.get("total_tokens", 0),
     }
-    return reply, usage
+    return reply, usage, truncated
 
 
 # ─── Dispatcher ───────────────────────────────────────────────────────────────
@@ -141,11 +174,12 @@ async def chat_with_usage(messages: list[dict]) -> LLMResult:
         HTTPException(502): Backend unreachable or returned an error.
     """
     p = settings.llm_provider
+    truncated = False
 
     if p == "ollama":
         reply, usage = await _chat_ollama(messages)
     elif p == "openai_compatible":
-        reply, usage = await _chat_openai_compatible(messages)
+        reply, usage, truncated = await _chat_openai_compatible(messages)
     else:
         raise HTTPException(
             500,
@@ -153,7 +187,7 @@ async def chat_with_usage(messages: list[dict]) -> LLMResult:
             "Fix the LLM_PROVIDER env var and restart.",
         )
 
-    return LLMResult(text=reply, usage=TokenUsage.from_dict(usage))
+    return LLMResult(text=reply, usage=TokenUsage.from_dict(usage), truncated=truncated)
 
 
 async def chat(messages: list[dict]) -> str:
