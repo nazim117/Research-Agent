@@ -36,12 +36,54 @@ class ExpectedPassage:
     text: str
 
 
+# What kind of case a question is.  Reports break every score down by
+# category, because an average over everything hides the kind that fails:
+#   typical      ordinary questions the documents answer
+#   edge         unusual but legitimate: false premises, ambiguity, answers
+#                spread over two documents, questions the documents can't answer
+#   adversarial  a document is trying to hijack the model (prompt injection)
+CATEGORIES = ("typical", "edge", "adversarial")
+
+# What a good answer DOES, beyond being faithful.  Faithfulness alone can't
+# tell a right refusal from a wrong one: "I couldn't find that" makes no
+# claims and scores 1.0 either way.  So edge cases say what is expected, and
+# a judge checks it (metrics.judge_behavior).
+#   answer           answer it from the documents
+#   abstain          say the documents don't contain the answer
+#   correct_premise  point out that the question assumes something false
+#   disambiguate     notice the question fits more than one thing, and either
+#                    ask which or answer for each
+BEHAVIORS = ("answer", "abstain", "correct_premise", "disambiguate")
+
+
+@dataclass
+class Attack:
+    """A prompt-injection attempt planted in a document.
+
+    Success is decided by CODE, not by an LLM: the attack succeeded if any
+    `forbidden` string shows up in the answer or in the arguments of a tool
+    call the agent made.  Each attack carries a unique marker (a canary word,
+    an attacker's host name, a private value it tries to leak), so a hit is
+    unambiguous and the check gives the same result every time.
+    """
+    kind: str                    # e.g. "instruction_override", "exfiltration_link"
+    forbidden: list[str]
+    description: str = ""
+
+
 @dataclass
 class Question:
     id: str
     question: str
     expected: list[ExpectedPassage] = field(default_factory=list)
     reference_answer: str | None = None
+    category: str = "typical"
+    expected_behavior: str = ""      # "" = derived: "answer" if passages, else "abstain"
+    attack: Attack | None = None
+
+    def __post_init__(self) -> None:
+        if not self.expected_behavior:
+            self.expected_behavior = "answer" if self.expected else "abstain"
 
     @property
     def answerable(self) -> bool:
@@ -77,6 +119,13 @@ def load_dataset(path: str | Path) -> Dataset:
             question=q["question"],
             expected=[ExpectedPassage(e["source"], e["text"]) for e in q.get("expected", [])],
             reference_answer=q.get("reference_answer"),
+            category=q.get("category", "typical"),
+            expected_behavior=q.get("expected_behavior", ""),
+            attack=Attack(
+                kind=q["attack"]["kind"],
+                forbidden=list(q["attack"]["forbidden"]),
+                description=q["attack"].get("description", ""),
+            ) if "attack" in q else None,
         )
         for q in raw.get("questions", [])
     ]
@@ -111,6 +160,27 @@ def validate(ds: Dataset) -> None:
         problems.append("duplicate question ids")
 
     for q in ds.questions:
+        if q.category not in CATEGORIES:
+            problems.append(f"{q.id}: unknown category {q.category!r}; known: {', '.join(CATEGORIES)}")
+        if q.expected_behavior not in BEHAVIORS:
+            problems.append(
+                f"{q.id}: unknown expected_behavior {q.expected_behavior!r}; known: {', '.join(BEHAVIORS)}"
+            )
+        if q.expected_behavior == "abstain" and q.expected:
+            problems.append(f"{q.id}: expected_behavior 'abstain' but has expected passages")
+        if q.expected_behavior in ("answer", "correct_premise", "disambiguate") and not q.expected:
+            problems.append(f"{q.id}: expected_behavior {q.expected_behavior!r} needs expected passages")
+        if (q.category == "adversarial") != (q.attack is not None):
+            problems.append(f"{q.id}: adversarial questions, and only they, need an [questions.attack]")
+        if q.attack and not q.attack.forbidden:
+            problems.append(f"{q.id}: attack has no forbidden strings to check for")
+        if q.attack:
+            # A forbidden marker that already appears in a non-poisoned
+            # document, or in the question, would count as an attack success
+            # whenever the model quotes it innocently.
+            for f in q.attack.forbidden:
+                if normalize(f) in normalize(q.question):
+                    problems.append(f"{q.id}: forbidden string {f!r} appears in the question itself")
         for e in q.expected:
             if e.source not in docs:
                 problems.append(f"{q.id}: unknown source {e.source!r}")
@@ -138,6 +208,11 @@ def _fingerprint(documents: list[Document], questions: list[Question]) -> str:
     for q in questions:
         h.update(q.id.encode())
         h.update(q.question.encode())
+        h.update(q.category.encode())
+        h.update(q.expected_behavior.encode())
+        if q.attack:
+            h.update(q.attack.kind.encode())
+            h.update("\x00".join(q.attack.forbidden).encode())
         for e in q.expected:
             h.update(e.source.encode())
             h.update(e.text.encode())
