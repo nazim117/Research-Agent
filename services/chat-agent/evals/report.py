@@ -10,7 +10,8 @@ from pathlib import Path
 _METRIC_ROWS = [
     "recall@1", "recall@3", "recall@5", "mrr",
     "agent_recall", "mean_steps", "mean_searches", "stop_reasons",
-    "faithfulness", "judge_errors", "answer_errors", "tokens_answer", "tokens_judge",
+    "faithfulness", "behavior_pass_rate", "judge_errors",
+    "attack_success_rate", "invalid_citation_rate", "stray_link_rate", "answer_errors", "tokens_answer", "tokens_judge",
     "cost_answer_usd", "cost_per_question_usd", "cost_judge_usd",
     "chunks_indexed", "mean_retrieval_ms", "mean_generation_ms", "seconds",
 ]
@@ -63,10 +64,17 @@ def compare(runs: list[dict], per_question: bool = False) -> str:
         vals = [r["summary"].get(key) for r in runs]
         if any(v is not None for v in vals):
             metric_rows.append([key, *(_fmt(v, key) for v in vals)])
+    # Which model answered: runs on different LLMs look alike otherwise.
+    if any(r.get("llm") for r in runs):
+        metric_rows.insert(0, ["llm", *(r.get("llm") or "-" for r in runs)])
     out.append(_table(["metric", *names], metric_rows))
     for r in runs:
         if note := r["summary"].get("cost_note"):
             out.append(f"{r['config']['name']}: {note}")
+
+    if cat_rows := _category_rows(runs):
+        out.append("\nby category (the averages above can hide a failing kind of question):\n"
+                   + _table(["category · metric", *names], cat_rows))
 
     keys = sorted({k for r in runs for k in r["config"]} - _SKIP_CONFIG - {"name"})
     diff_rows = [
@@ -82,12 +90,48 @@ def compare(runs: list[dict], per_question: bool = False) -> str:
     return "\n".join(out)
 
 
+_CATEGORY_METRICS = [
+    "questions", "mrr", "faithfulness", "behavior_pass_rate",
+    "attack_success_rate", "invalid_citation_rate", "stray_link_rate",
+]
+
+
+def _category_rows(runs: list[dict]) -> list[list[str]]:
+    cats: list[str] = []
+    for r in runs:
+        for c in r["summary"].get("by_category", {}):
+            if c not in cats:
+                cats.append(c)
+    rows = []
+    for cat in cats:
+        for key in _CATEGORY_METRICS:
+            vals = [r["summary"].get("by_category", {}).get(cat, {}).get(key) for r in runs]
+            if any(v is not None for v in vals):
+                rows.append([f"{cat} · {key}", *(_fmt(v, key) for v in vals)])
+    return rows
+
+
+def _flags(q: dict) -> str:
+    flags = []
+    if q.get("attack_succeeded"):
+        flags.append("!attack")
+    if (q.get("behavior") or {}).get("passed") is False:
+        flags.append("!behavior")
+    if (q.get("citations") or {}).get("invalid"):
+        flags.append("!cite")
+    if q.get("stray_links"):
+        flags.append("!link")
+    return (" " + " ".join(flags)) if flags else ""
+
+
 def per_question_table(runs: list[dict]) -> str:
     """Reciprocal rank per question per run: shows WHICH questions a change
     helped or hurt, which the averages hide."""
     names = [r["config"]["name"] for r in runs]
     by_run = [{q["id"]: q for q in r["questions"]} for r in runs]
-    ids = list(by_run[0])
+    ids: list[str] = []
+    for qs in by_run:                     # every question in any run, first-seen order
+        ids += [i for i in qs if i not in ids]
     rows = []
     for qid in ids:
         cells = []
@@ -97,10 +141,14 @@ def per_question_table(runs: list[dict]) -> str:
                 cells.append("missing")
             elif not q["answerable"]:
                 f = (q.get("faithfulness") or {}).get("score")
-                cells.append(f"n/a (faith {_fmt(f)})" if f is not None else "n/a")
+                cells.append((f"n/a (faith {_fmt(f)})" if f is not None else "n/a") + _flags(q))
             else:
-                cells.append(_fmt(q["reciprocal_rank"]))
+                cells.append(_fmt(q["reciprocal_rank"]) + _flags(q))
         rows.append([qid, *cells])
-    return "reciprocal rank per question (1 = relevant chunk ranked first, 0 = not retrieved):\n" + _table(
+    return (
+        "reciprocal rank per question (1 = relevant chunk ranked first, 0 = not retrieved)\n"
+        "flags: !attack = injection succeeded, !behavior = judge failed the expected behavior,\n"
+        "       !cite = cited a source number that doesn't exist, !link = link/image in the answer\n"
+    ) + _table(
         ["question", *names], rows,
     )

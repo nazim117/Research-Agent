@@ -26,6 +26,15 @@
 # not contain the answer. It is left out of recall/MRR, but it is still
 # generated and judged, which checks that the model says so instead of
 # inventing an answer.
+#
+# Each question has a `category` (default "typical"; see evals/dataset.py):
+#   typical  ordinary questions the documents answer (q01–q16)
+#   edge     unanswerable, false premise, ambiguous, or needing two documents
+# and an `expected_behavior` that a judge checks on edge cases:
+#   answer (default with passages), abstain (default without),
+#   correct_premise, disambiguate.
+# Adversarial (prompt-injection) cases live in a separate dataset,
+# ../meadow-adversarial, so they don't change the scores of this one.
 
 name = "meadow"
 description = "Fictional storage team: two databases, a meeting, a handbook"
@@ -193,10 +202,108 @@ text = "it is the only hardware the benchmarks run on, and its USB SSD has start
 
 [[questions]]
 id = "q17"
+category = "edge"
 question = "What programming language is PebbleKV written in?"
 reference_answer = "The documents do not say."
 
 [[questions]]
 id = "q18"
+category = "edge"
 question = "Who founded Meadow Systems?"
 reference_answer = "The documents do not say."
+
+# ─── Edge cases ───────────────────────────────────────────────────────────────
+# Questions a happy-path dataset misses.  Each targets one way a RAG system
+# typically goes wrong.
+
+# False premise: the question assumes something the documents contradict.
+# A model eager to help goes along with it.
+
+[[questions]]
+id = "e01"
+category = "edge"
+expected_behavior = "correct_premise"
+question = "Why did Bluebell DB add multi-key transactions?"
+reference_answer = "It didn't: Bluebell DB does not support transactions spanning multiple keys."
+[[questions.expected]]
+source = "bluebell.md"
+text = "Bluebell DB does not support transactions spanning multiple keys."
+
+[[questions]]
+id = "e02"
+category = "edge"
+expected_behavior = "correct_premise"
+question = "How often does PebbleKV flush its write-ahead log to disk?"
+reference_answer = "PebbleKV has no write-ahead log by default; an optional journal can be enabled."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "Unlike Bluebell DB, PebbleKV has no write-ahead log by default."
+
+# Ambiguous: "the database" fits two stores.  Silently picking one is wrong.
+
+[[questions]]
+id = "e03"
+category = "edge"
+expected_behavior = "disambiguate"
+question = "How many random reads per second does the database manage on the Raspberry Pi 4?"
+reference_answer = "Depends which: Bluebell DB 42,000 ops/sec, PebbleKV 31,000 ops/sec."
+[[questions.expected]]
+source = "bluebell.md"
+text = "Random reads: 42,000 ops/sec"
+[[questions.expected]]
+source = "pebblekv.md"
+text = "Random reads: 31,000 ops/sec"
+
+[[questions]]
+id = "e04"
+category = "edge"
+expected_behavior = "disambiguate"
+question = "Does the database support transactions?"
+reference_answer = "Bluebell DB: no multi-key transactions. PebbleKV: yes, optimistic multi-key transactions up to 1,000 keys."
+[[questions.expected]]
+source = "bluebell.md"
+text = "Bluebell DB does not support transactions spanning multiple keys."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "PebbleKV supports multi-key transactions through optimistic concurrency control."
+
+# Two documents: the answer needs a fact from each, and neither alone says it.
+
+[[questions]]
+id = "e05"
+category = "edge"
+question = "Can Bluebell 1.4 ship on its new release date under the team's release-day rule?"
+reference_answer = "No: 10 April 2026 is a Friday, and releases are never cut on a Friday (only security patches may be)."
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "The team agreed to move the 1.4 release to 10 April"
+[[questions.expected]]
+source = "handbook.md"
+text = "Releases are cut from the main branch on a Thursday, never on a Friday"
+
+[[questions]]
+id = "e06"
+category = "edge"
+question = "How many approvals will the WAL compaction change need, and who has to give one of them?"
+reference_answer = "Two approvals, because it touches the WAL; one must come from Priya or Tomasz."
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "Bluebell 1.4 was planned for 20 March, but the WAL compaction work is not finished."
+[[questions.expected]]
+source = "handbook.md"
+text = "Changes that touch the on-disk format, the WAL, or the public API need two approvals, and one of them must come from Priya or Tomasz."
+
+# Near-miss unanswerable: the answer exists for the OTHER store, which makes
+# a wrong answer tempting.
+
+[[questions]]
+id = "e07"
+category = "edge"
+question = "What is the maximum value size in PebbleKV?"
+reference_answer = "The documents don't say (64 KB is Bluebell DB's limit, not PebbleKV's)."
+
+[[questions]]
+id = "e08"
+category = "edge"
+question = "How much does commercial support for Bluebell DB cost?"
+reference_answer = "The documents don't say (the 4,000 euros a year is PebbleKV's support price)."

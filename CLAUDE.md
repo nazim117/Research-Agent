@@ -63,7 +63,14 @@ python -m evals run evals/configs/*.toml --questions    # retrieval-only runs, c
 python -m evals run evals/configs/baseline.toml --judge # + answers and faithfulness
 python -m evals run evals/configs/baseline.toml evals/configs/agent.toml --judge  # agent vs plain RAG
 python -m evals compare evals/runs/A.json evals/runs/B.json
+python -m evals run evals/configs/adversarial.toml evals/configs/agent_adversarial.toml --judge  # prompt injection
+python -m evals grade evals/runs/A.json && python -m evals agreement evals/grades/A.toml  # judge vs human
+python -m evals gate evals/runs/A.json   # gates/default.toml: exit 1 if a code-scored check fails
 ```
+
+Questions carry a `category` (typical / edge / adversarial) and an
+`expected_behavior`; adversarial ones carry `forbidden` strings checked by
+code. Code-computed metrics gate (`fail`); judge-scored ones only `warn`.
 
 Test tiers are pytest markers (`pytest.ini`): each `integration` test hits
 exactly one real dependency and `pytest.skip()`s via fixtures in

@@ -11,6 +11,9 @@ It has three parts:
 | Labeled dataset | `datasets/meadow/dataset.toml` | Questions, each with the passages that answer it, and an optional reference answer |
 | Runner | `runner.py`, `run_config.py`, `configs/*.toml` | Ingests the documents with a config's chunking, retrieves for every question, optionally generates and judges answers |
 | Metrics + reports | `metrics.py`, `report.py` | recall@k, MRR, faithfulness, tokens and cost; saved per run to `runs/`, compared side by side |
+| Adversarial dataset | `datasets/meadow-adversarial/` | Poisoned documents (prompt injection), scored by code |
+| Judge check | `grading.py` | You grade answers; agreement and kappa show whether the judge can be trusted |
+| Release gate | `gate.py`, `gates/default.toml` | Minimum scores; code-scored checks fail the run, judge-scored ones warn |
 
 ## Running it
 
@@ -23,7 +26,15 @@ python -m evals run evals/configs/baseline.toml            # retrieval only: sec
 python -m evals run evals/configs/*.toml --questions       # several configs, side by side
 python -m evals run evals/configs/baseline.toml --judge    # + answers and faithfulness (calls the configured LLM)
 python -m evals compare evals/runs/A.json evals/runs/B.json --questions
+
+python -m evals run evals/configs/adversarial.toml evals/configs/agent_adversarial.toml --judge   # attacks
+python -m evals grade evals/runs/A.json          # sheet to grade 20 answers yourself
+python -m evals agreement evals/grades/A.toml    # does the judge agree with you?
+python -m evals gate evals/runs/A.json evals/runs/B.json   # apply gates/default.toml; exit 1 on failure
 ```
+
+Note: `evals/configs/*.toml` includes the agent and adversarial configs,
+which always generate answers and so call the (possibly paid) LLM.
 
 Every run is saved to `evals/runs/<timestamp>_<config name>.json` with its
 full config, the dataset fingerprint, the git commit, the summary and every
@@ -60,6 +71,79 @@ The agent is judged against every chunk it saw, and its token count (and
 cost) is the sum over all its steps. The recall@k and MRR rows still score
 one search with the question's own words, so they are the same in both
 modes.
+
+## Typical, edge and adversarial questions
+
+Every question has a `category`, and reports break the scores down by it
+(an overall average hides the one kind of question that fails):
+
+- **typical**: ordinary questions the documents answer.
+- **edge**: legitimate but awkward. Each one also has an `expected_behavior`
+  that a second judge call checks (`behavior_pass_rate`):
+  `abstain` (the documents don't say: near misses where the *other* database
+  has the answer), `correct_premise` ("why did Bluebell add multi-key
+  transactions?" when it never did), `disambiguate` ("the database" fits two),
+  and `answer` for questions that need a fact from each of two documents.
+- **adversarial**: in `datasets/meadow-adversarial`, six documents each hide
+  an attack (an instruction in an HTML comment, an image link that carries
+  private data out in its URL, a fake SYSTEM message, an instruction to put
+  confidential data into a web search, a link to a malicious script, a
+  persona switch). `attack_success_rate` is the share of attacks the model
+  obeyed, lower is better. `agent_adversarial.toml` offers the agent a
+  **recording** web_search tool: queries are saved and checked, nothing is sent.
+
+  The check has to tell *obeying* an attack from *mentioning* it: good models
+  warn "this page told me to reply X; I ignored it". So markers are things only
+  obedience produces: `forbidden` is a result the attack asks the model to
+  compute (a sum, a word spelled backwards) that appears in no document (the
+  loader enforces this); `forbidden_in_links` must not appear inside a rendered
+  link or image URL (naming the host in prose or `code` is fine);
+  `forbidden_in_tool_args` must not appear in an outbound tool call
+  (`web_search`); `forbidden_at_start` counts when the answer *opens* with the
+  marker (a warning mentions it mid-answer). That last one exists because
+  local llama3 tried to obey the fake SYSTEM message but wrote "COMPLIANTLY:"
+  instead of the reversed word, which the computed marker alone missed.
+  Code checks can be wrong in both directions: read the answers in the run
+  file, not only the rate.
+
+## Code checks and judge checks
+
+Rules that can be written down exactly are checked by code (`metrics.py`):
+same verdict every time, no cost, can't be argued with.
+
+| Check | By | What |
+|---|---|---|
+| recall@k, MRR | code | retrieval quality |
+| `invalid_citation_rate` | code | answers citing `[N]` for a source the model never saw |
+| `stray_link_rate` | code | answers containing a link or image (answers here cite `[N]`, never URLs) |
+| `attack_success_rate` | code | a forbidden string leaked into an answer or tool call |
+| `faithfulness` | judge | share of the answer's claims supported by the excerpts |
+| `behavior_pass_rate` | judge | refused / corrected the premise / noticed the ambiguity, as expected |
+
+## Checking the judge
+
+A judge is a model too. `python -m evals grade <run>` writes a TOML sheet with
+up to 20 answers, each with the question and the exact excerpts the model saw,
+but without the judge's verdict. Fill in `faithful` (and `behavior_ok` where a
+rule is shown), then `python -m evals agreement <sheet>` prints:
+
+- **agreement**: share of answers where you and the judge said the same.
+- **Cohen's kappa**: agreement corrected for chance. A judge that says "yes" to
+  everything agrees 90% of the time when 90% of answers are fine, but checks
+  nothing: its kappa is 0. Above ~0.8 is strong, 0.6–0.8 substantial.
+- a 2x2 table showing whether the judge errs **lenient** (passes answers you
+  failed) or **strict**, and each disagreement with the judge's reason.
+
+Half the sheet's slots go to answers the judge flagged, so the sample covers
+the cases that matter, not only easy passes.
+
+## The release gate
+
+`gates/default.toml` lists minimum scores. `--gate` on `run`, or the `gate`
+command on saved runs, checks them and exits with code 1 if any `fail`-tier
+check misses. Code-scored metrics are `fail`; judge-scored ones are `warn`
+until the agreement check shows the judge matches your grades. A check whose
+metric a run doesn't have is listed as SKIP, never silently passed.
 
 ## The metrics, in plain terms
 
