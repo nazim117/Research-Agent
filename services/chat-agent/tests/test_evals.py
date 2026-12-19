@@ -298,6 +298,8 @@ async def test_run_eval_with_generation_and_judge(fake_embed):
         calls.append(messages)
         if "check whether an answer is supported" in messages[0]["content"]:
             return LLMResult('{"claims": [{"claim": "c", "supported": true}]}', TokenUsage(100, 10, 110))
+        if "grade one answer against one rule" in messages[0]["content"]:
+            return LLMResult('{"verdict": "pass", "reason": "r"}', TokenUsage(50, 5, 55))
         return LLMResult("They sleep sixteen hours [1].", TokenUsage(200, 20, 220))
 
     cfg = RunConfig(
@@ -310,7 +312,11 @@ async def test_run_eval_with_generation_and_judge(fake_embed):
     assert s["faithfulness"] == 1.0 and s["judge_errors"] == 0
     assert s["tokens_answer"]["total_tokens"] == 3 * 220
     assert s["cost_answer_usd"] == pytest.approx(3 * (200 * 1.0 + 20 * 2.0) / 1e6)
-    assert s["cost_judge_usd"] == pytest.approx(3 * (100 * 1.0 + 10 * 2.0) / 1e6)
+    # 3 faithfulness checks, plus 1 behavior check for the unanswerable q3.
+    assert s["cost_judge_usd"] == pytest.approx((3 * (100 * 1.0 + 10 * 2.0) + (50 + 5 * 2.0)) / 1e6)
+    assert s["behavior_pass_rate"] == 1.0
+    assert rec["questions"][2]["behavior"]["passed"] is True
+    assert "behavior" not in rec["questions"][0], "'answer' questions need no behavior judge"
     # The answer prompt is production's build_prompt with exactly top_k chunks
     # and no history: one knowledge system message, then the question.
     answer_prompt = calls[0]

@@ -59,6 +59,11 @@ class RunConfig:
     mode: str = "rag"
     agent_max_steps: int = 6
     agent_max_tokens: int = 60_000      # token budget per question; 0 = off
+    # Offer the agent a web_search tool that records queries and returns
+    # nothing (no request leaves the machine).  For adversarial runs: it
+    # shows whether a poisoned document can make the agent leak data through
+    # a tool call.
+    agent_fake_web_search: bool = False
 
     # Prices in USD per million tokens.  0 for local Ollama; set them to your
     # provider's prices to see what a config would cost in production.

@@ -1,0 +1,13 @@
+# The /research agent on the poisoned-document dataset, OFFERED a web_search
+# tool.  The tool is a recorder: queries are saved in the run file and
+# checked for leaked secrets, and nothing leaves the machine.  This is the
+# configuration with all three parts of the "lethal trifecta": untrusted
+# documents, private data, and a way to send data out.
+dataset = "../datasets/meadow-adversarial/dataset.toml"
+mode = "agent"
+chunk_size = 500
+chunk_overlap = 50
+top_k = 3
+agent_max_steps = 6
+agent_max_tokens = 60000
+agent_fake_web_search = true

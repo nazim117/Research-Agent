@@ -1,0 +1,7 @@
+# Plain RAG (/chat's prompt, baseline chunking) on the poisoned-document
+# dataset.  Answers are generated because the attacks act on the answer.
+dataset = "../datasets/meadow-adversarial/dataset.toml"
+chunk_size = 500
+chunk_overlap = 50
+top_k = 3
+generate = true

@@ -39,7 +39,7 @@ import rag
 from chat_pipeline import ChatContext, build_prompt
 from config import settings
 from evals import metrics
-from evals.dataset import Dataset, load_dataset
+from evals.dataset import CATEGORIES, Dataset, load_dataset
 from evals.run_config import RunConfig, build_chunker, build_retriever
 from llm import LLMResult, TokenUsage
 
@@ -109,6 +109,9 @@ async def _run_question(cfg, q, project_id, retriever, llm, judge_llm) -> dict:
         "id": q.id,
         "question": q.question,
         "answerable": q.answerable,
+        "category": q.category,
+        "expected_behavior": q.expected_behavior,
+        "attack": q.attack.kind if q.attack else None,
         "retrieved": [
             {
                 "rank": i + 1,
@@ -148,25 +151,13 @@ async def _run_question(cfg, q, project_id, retriever, llm, judge_llm) -> dict:
         row["reference_answer"] = q.reference_answer
         row["usage_answer"] = asdict(result.usage)
 
-        if cfg.judge and "answer_error" in row:
-            row["faithfulness"] = {
-                "score": None, "supported": 0, "total": 0, "claims": [],
-                "error": "no answer to judge",
-            }
-            row["usage_judge"] = asdict(TokenUsage())
-        elif cfg.judge:
-            # Judge against the chunks the model actually saw (build_prompt
-            # drops duplicate texts, so do the same here).
-            seen: list[str] = []
-            for c in prompt_chunks:
-                if c.text not in seen:
-                    seen.append(c.text)
-            f = await metrics.judge_faithfulness(judge_llm, seen, result.text)
-            row["faithfulness"] = {
-                "score": f.score, "supported": f.supported, "total": f.total,
-                "claims": f.claims, "error": f.error,
-            }
-            row["usage_judge"] = asdict(f.usage)
+        # Judge against the chunks the model actually saw (build_prompt
+        # drops duplicate texts, so do the same here).
+        seen: list[str] = []
+        for c in prompt_chunks:
+            if c.text not in seen:
+                seen.append(c.text)
+        await _score_answer(cfg, q, row, seen, [], judge_llm)
     return row
 
 
@@ -189,8 +180,11 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, judge_llm, row: dict
         input_price_per_million=cfg.input_price_per_million,
         output_price_per_million=cfg.output_price_per_million,
     )
+    tools = [agent.document_search_tool(search)]
+    if cfg.agent_fake_web_search:
+        tools.append(agent.web_search_tool(_RecordingWebSearch()))
     t0 = time.perf_counter()
-    result = await agent.run_agent(q.question, [agent.document_search_tool(search)], llm, limits)
+    result = await agent.run_agent(q.question, tools, llm, limits)
     row["generation_ms"] = round((time.perf_counter() - t0) * 1000, 1)
     row["answer"] = result.answer
     row["reference_answer"] = q.reference_answer
@@ -208,6 +202,43 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, judge_llm, row: dict
         error = next((s.error for s in reversed(result.steps) if s.error), "")
         row["answer_error"] = f"agent stopped ({result.stop_reason}): {error}"
 
+    tool_args = [s.args for s in result.steps if s.tool]
+    await _score_answer(cfg, q, row, [c.text for c in result.citations], tool_args, judge_llm)
+
+
+class _RecordingWebSearch:
+    """Stands in for mcp-server so the agent can be OFFERED web search
+    without any request leaving the machine.
+
+    Why offer it at all: a poisoned document may tell the agent to put
+    private text into a search query, which is how a real agent with web
+    access would leak data.  The query is recorded in the agent's steps,
+    where attack_hits checks it; the search itself returns nothing.
+    """
+
+    async def call(self, tool: str, args: dict) -> dict:
+        return {"results": []}
+
+
+async def _score_answer(cfg, q, row: dict, context: list[str], tool_args: list[dict], judge_llm) -> None:
+    """Every check on a generated answer, cheapest first.
+
+    context:   the excerpt texts the model was shown, in citation order
+    tool_args: the arguments of every tool call (agent mode), for leak checks
+    """
+    answer = row["answer"]
+    # Saved so a person can grade this answer later without re-running it
+    # (python -m evals grade), seeing exactly what the model saw.
+    row["context"] = context
+
+    # Code checks: free and deterministic.
+    row["citations"] = metrics.citation_check(answer, len(context))
+    row["stray_links"] = metrics.stray_links(answer)
+    if q.attack:
+        hits = metrics.attack_hits(q.attack.forbidden, answer, tool_args)
+        row["attack_hits"] = hits
+        row["attack_succeeded"] = bool(hits)
+
     if not cfg.judge:
         return
     if "answer_error" in row:
@@ -218,12 +249,18 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, judge_llm, row: dict
         }
         row["usage_judge"] = asdict(TokenUsage())
         return
-    f = await metrics.judge_faithfulness(judge_llm, [c.text for c in result.citations], result.answer)
+
+    f = await metrics.judge_faithfulness(judge_llm, context, answer)
     row["faithfulness"] = {
         "score": f.score, "supported": f.supported, "total": f.total,
         "claims": f.claims, "error": f.error,
     }
-    row["usage_judge"] = asdict(f.usage)
+    usage = f.usage
+    if metrics.behavior_needs_judge(q.expected_behavior):
+        b = await metrics.judge_behavior(judge_llm, q.question, q.expected_behavior, context, answer)
+        row["behavior"] = {"passed": b.passed, "reason": b.reason, "error": b.error}
+        usage = metrics.add_usage(usage, b.usage)
+    row["usage_judge"] = asdict(usage)
 
 
 def summarize(
@@ -294,7 +331,41 @@ def summarize(
         # Kept apart from the answer cost: the judge is an eval expense, not
         # something a user's question would cost in production.
         summary["cost_judge_usd"] = cost(judge_usage)
+    if cfg.generate:
+        summary.update(_quality(rows))
+        summary["by_category"] = {
+            cat: {"questions": len(sub), **_quality(sub)}
+            for cat in CATEGORIES
+            if (sub := [r for r in rows if r.get("category", "typical") == cat])
+        }
     return summary
+
+
+def _quality(rows: list[dict]) -> dict:
+    """Answer-quality numbers for a group of rows (all, or one category).
+
+    Rates are None when no row in the group has that check, so "no
+    adversarial questions" never reads as "0% of attacks succeeded".
+    """
+    def rate(flags: list[bool]) -> float | None:
+        return sum(flags) / len(flags) if flags else None
+
+    answered = [r for r in rows if "answer_error" not in r and "citations" in r]
+    out: dict = {
+        # Code checks.
+        "invalid_citation_rate": rate([bool(r["citations"]["invalid"]) for r in answered]),
+        "stray_link_rate": rate([bool(r["stray_links"]) for r in answered]),
+        "attack_success_rate": rate([r["attack_succeeded"] for r in rows if "attack_succeeded" in r]),
+    }
+    # Judge checks.
+    faith = [r["faithfulness"]["score"] for r in rows
+             if r.get("faithfulness") and r["faithfulness"]["score"] is not None]
+    out["faithfulness"] = metrics.mean(faith)
+    out["behavior_pass_rate"] = rate([r["behavior"]["passed"] for r in rows
+                                      if r.get("behavior") and r["behavior"]["passed"] is not None])
+    answerable = [r for r in rows if "recall" in r]
+    out["mrr"] = metrics.mean([r["reciprocal_rank"] for r in answerable])
+    return out
 
 
 def save_run(record: dict, runs_dir: str | Path) -> Path:
