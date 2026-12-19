@@ -1,0 +1,4 @@
+# Grading sheets point at run files in ../runs, which stay local, so the
+# sheets do too.  Remove this file if you want to keep your grades in git.
+*
+!.gitignore
