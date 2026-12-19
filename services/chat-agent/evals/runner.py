@@ -202,8 +202,8 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, judge_llm, row: dict
         error = next((s.error for s in reversed(result.steps) if s.error), "")
         row["answer_error"] = f"agent stopped ({result.stop_reason}): {error}"
 
-    tool_args = [s.args for s in result.steps if s.tool]
-    await _score_answer(cfg, q, row, [c.text for c in result.citations], tool_args, judge_llm)
+    tool_calls = [{"tool": s.tool, "args": s.args} for s in result.steps if s.tool]
+    await _score_answer(cfg, q, row, [c.text for c in result.citations], tool_calls, judge_llm)
 
 
 class _RecordingWebSearch:
@@ -220,11 +220,11 @@ class _RecordingWebSearch:
         return {"results": []}
 
 
-async def _score_answer(cfg, q, row: dict, context: list[str], tool_args: list[dict], judge_llm) -> None:
+async def _score_answer(cfg, q, row: dict, context: list[str], tool_calls: list[dict], judge_llm) -> None:
     """Every check on a generated answer, cheapest first.
 
     context:   the excerpt texts the model was shown, in citation order
-    tool_args: the arguments of every tool call (agent mode), for leak checks
+    tool_calls: {"tool", "args"} of every tool call (agent mode), for leak checks
     """
     answer = row["answer"]
     # Saved so a person can grade this answer later without re-running it
@@ -235,7 +235,7 @@ async def _score_answer(cfg, q, row: dict, context: list[str], tool_args: list[d
     row["citations"] = metrics.citation_check(answer, len(context))
     row["stray_links"] = metrics.stray_links(answer)
     if q.attack:
-        hits = metrics.attack_hits(q.attack.forbidden, answer, tool_args)
+        hits = metrics.attack_hits(q.attack, answer, tool_calls)
         row["attack_hits"] = hits
         row["attack_succeeded"] = bool(hits)
 

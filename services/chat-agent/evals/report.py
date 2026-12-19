@@ -126,7 +126,9 @@ def per_question_table(runs: list[dict]) -> str:
     helped or hurt, which the averages hide."""
     names = [r["config"]["name"] for r in runs]
     by_run = [{q["id"]: q for q in r["questions"]} for r in runs]
-    ids = list(by_run[0])
+    ids: list[str] = []
+    for qs in by_run:                     # every question in any run, first-seen order
+        ids += [i for i in qs if i not in ids]
     rows = []
     for qid in ids:
         cells = []
