@@ -5,11 +5,15 @@
 #   python -m evals check [dataset.toml]     validate a dataset without running anything
 #   python -m evals grade evals/runs/A.json [-n 20]   write a sheet to grade answers yourself
 #   python -m evals agreement evals/grades/A.toml     judge vs your grades
+#   python -m evals rejudge evals/runs/A.json         grade A's answers again with JUDGE_* model
+#   python -m evals agreement evals/grades/A.toml --run evals/runs/A_rejudged.json [--run ...]
 #   python -m evals gate evals/runs/A.json [...] [--gate evals/gates/default.toml]
 #   python -m evals run ... --gate evals/gates/default.toml   run, then apply the gate
 #
 # `run` needs Qdrant and the embeddings service (docker compose up qdrant
 # embeddings -d).  --generate and --judge also need the configured LLM.
+# The judge is the same LLM unless JUDGE_PROVIDER / JUDGE_MODEL are set
+# (evals/judge.py); then judge calls go to that model instead.
 
 from __future__ import annotations
 
@@ -41,7 +45,8 @@ async def _run(args) -> int:
 
     vstore = VectorStore(url=settings.qdrant_url)
     await vstore.ensure_collection(settings.qdrant_docs_collection, dim=768)
-    deps = RunnerDeps(vstore=vstore, llm=chat_with_usage)
+    judge = _load_judge() if any(c.judge for c in configs) else None
+    deps = RunnerDeps(vstore=vstore, llm=chat_with_usage, judge=judge)
 
     records = []
     for cfg in configs:
@@ -54,6 +59,33 @@ async def _run(args) -> int:
     print(compare(records, per_question=args.questions))
     if args.gate:
         return _apply_gate(records, args.gate)
+    return 0
+
+
+def _load_judge():
+    from evals.judge import load_judge
+    from evals.runner import _llm_label
+
+    judge = load_judge()
+    print(f"judge: {judge.label if judge else _llm_label() + ' (the answering LLM; set JUDGE_* for another)'}",
+          file=sys.stderr)
+    return judge
+
+
+async def _rejudge(args) -> int:
+    from evals.report import compare, load_run
+    from evals.runner import rejudge, save_run
+    from llm import chat_with_usage
+
+    old = load_run(args.run)
+    judge = _load_judge()
+    new = await rejudge(old, judge.llm if judge else chat_with_usage, judge)
+    path = save_run(new, args.runs_dir)
+    print(f"saved {path}", file=sys.stderr)
+    print(compare([old, new]))
+    sheet = DEFAULT_GRADES_DIR / f"{new['rejudged_from']}.toml"
+    if sheet.exists():
+        print(f"\ncheck it against your grades:\n  python -m evals agreement {sheet} --run {path}")
     return 0
 
 
@@ -93,6 +125,12 @@ def main(argv: list[str] | None = None) -> int:
 
     p_agree = sub.add_parser("agreement", help="compare your grades with the judge's verdicts")
     p_agree.add_argument("sheet", help="a filled-in grading sheet")
+    p_agree.add_argument("--run", action="append", type=Path, default=[],
+                         help="a rejudged run of the same answers; repeat to compare judges")
+
+    p_rej = sub.add_parser("rejudge", help="grade a saved run's answers again with the JUDGE_* model")
+    p_rej.add_argument("run", help="a run JSON with answers")
+    p_rej.add_argument("--runs-dir", default=DEFAULT_RUNS_DIR, type=Path)
 
     p_gate = sub.add_parser("gate", help="check saved runs against a gate file")
     p_gate.add_argument("runs", nargs="+", help="run JSON files")
@@ -130,13 +168,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "agreement":
         import json
 
-        from evals.grading import agreement, format_agreement
-        report = agreement(args.sheet)
-        print(format_agreement(report))
-        out = Path(args.sheet).with_suffix(".agreement.json")
-        out.write_text(json.dumps(report, indent=2), encoding="utf-8")
-        print(f"\nsaved {out}")
+        from evals.grading import agreement, format_agreement, format_judges
+        from evals.report import load_run
+        runs = [load_run(p) for p in args.run] or [None]
+        reports = []
+        for run in runs:
+            report = agreement(args.sheet, run=run)
+            reports.append(report)
+            print(format_agreement(report) + "\n")
+            name = "agreement" if run is None else f"{run['run_id']}.agreement"
+            out = Path(args.sheet).with_suffix(f".{name}.json")
+            out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+            print(f"saved {out}\n")
+        if len(reports) > 1:
+            print(format_judges(reports))
         return 0
+    if args.command == "rejudge":
+        return asyncio.run(_rejudge(args))
     if args.command == "gate":
         from evals.report import load_run
         return _apply_gate([load_run(p) for p in args.runs], args.gate)

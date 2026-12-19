@@ -137,6 +137,40 @@ rule is shown), then `python -m evals agreement <sheet>` prints:
 Half the sheet's slots go to answers the judge flagged, so the sample covers
 the cases that matter, not only easy passes.
 
+### A judge from another model family
+
+By default the judge is the answering LLM, and a model grading its own
+family's answers tends to be kinder to them (self-preference bias). Set
+`JUDGE_*` in `.env` (or the shell) to send only the judge calls elsewhere; the
+app itself never reads these:
+
+```
+JUDGE_PROVIDER=ollama            # or openai_compatible; unset = judge with the answering LLM
+JUDGE_MODEL=qwen3:8b
+JUDGE_BASE_URL=                  # ollama default: OLLAMA_BASE_URL; required for openai_compatible
+JUDGE_API_KEY=                   # openai_compatible only
+JUDGE_INPUT_PRICE_PER_MILLION=0  # for cost_judge_usd; 0 = free (ollama) or unknown (cloud)
+JUDGE_OUTPUT_PRICE_PER_MILLION=0
+JUDGE_THINK=false                # ollama: reasoning off by default (slow, and a verdict is short)
+```
+
+The judge runs at temperature 0, so the same answer gets the same verdict.
+Run files record `judge` next to `llm`, and `compare` shows both.
+
+To pick a judge, compare candidates on the answers you graded. A fresh run
+would make new answers your sheet doesn't cover, so `rejudge` keeps a run's
+answers and redoes only the judge's verdicts:
+
+```bash
+JUDGE_PROVIDER=ollama JUDGE_MODEL=qwen3:8b python -m evals rejudge evals/runs/A.json
+python -m evals agreement evals/grades/A.toml --run evals/runs/A.json --run evals/runs/<A_rejudged>.json
+```
+
+With several `--run`s, `agreement` ends with one line per judge (agreement,
+kappa, lenient and strict counts). Keep the one with the highest kappa.
+Rejudging with no `JUDGE_*` set uses the answering LLM again, which shows how
+much one judge's own verdicts wobble between tries.
+
 ## The release gate
 
 `gates/default.toml` lists minimum scores. `--gate` on `run`, or the `gate`

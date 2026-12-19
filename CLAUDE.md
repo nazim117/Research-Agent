@@ -65,8 +65,13 @@ python -m evals run evals/configs/baseline.toml evals/configs/agent.toml --judge
 python -m evals compare evals/runs/A.json evals/runs/B.json
 python -m evals run evals/configs/adversarial.toml evals/configs/agent_adversarial.toml --judge  # prompt injection
 python -m evals grade evals/runs/A.json && python -m evals agreement evals/grades/A.toml  # judge vs human
+JUDGE_PROVIDER=ollama JUDGE_MODEL=qwen3:8b python -m evals rejudge evals/runs/A.json  # same answers, other judge
+python -m evals agreement evals/grades/A.toml --run evals/runs/A.json --run evals/runs/B_rejudged.json  # pick a judge
 python -m evals gate evals/runs/A.json   # gates/default.toml: exit 1 if a code-scored check fails
 ```
+
+The judge is the answering LLM unless `JUDGE_*` env vars name another
+(`evals/judge.py`; the app never reads them).
 
 Questions carry a `category` (typical / edge / adversarial) and an
 `expected_behavior`; adversarial ones carry `forbidden` strings checked by
