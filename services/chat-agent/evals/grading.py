@@ -190,12 +190,23 @@ def _yes_no(value: str, where: str) -> bool | None:
 
 
 def agreement(sheet_path: str | Path, run: dict | None = None) -> dict:
-    """Compare a filled-in sheet with the judge's verdicts in its run file."""
+    """Compare a filled-in sheet with the judge's verdicts in its run file.
+
+    run: another run of the SAME answers (python -m evals rejudge), to
+    check a different judge against the same grades.  Default: the run
+    the sheet was made from.
+    """
     with Path(sheet_path).open("rb") as f:
         sheet = tomllib.load(f)
     if run is None:
         run = json.loads(Path(sheet["run"]).read_text(encoding="utf-8"))
     by_id = {r["id"]: r for r in run["questions"]}
+    graded = sheet.get("run_id")
+    if graded and graded not in (run["run_id"], run.get("rejudged_from")):
+        raise ValueError(
+            f"run {run['run_id']} is not the sheet's run {graded} or a rejudge of it: "
+            "its answers differ from the ones you graded"
+        )
 
     faith, behavior = Agreement(), Agreement()
     ungraded = 0
@@ -223,6 +234,8 @@ def agreement(sheet_path: str | Path, run: dict | None = None) -> dict:
             })
     return {
         "run_id": run["run_id"],
+        # Which model judged: the point of grading is to compare judges.
+        "judge": run.get("judge") or run.get("llm"),   # older runs: judged by their own LLM
         "sheet": str(sheet_path),
         "ungraded": ungraded,
         "faithfulness": faith.to_dict(),
@@ -234,7 +247,7 @@ def format_agreement(report: dict) -> str:
     def fmt(x):
         return "-" if x is None else f"{x:.2f}"
 
-    out = [f"judge vs your grades — run {report['run_id']}"]
+    out = [f"judge vs your grades — run {report['run_id']}, judge {report.get('judge') or '?'}"]
     for name in ("faithfulness", "behavior"):
         a = report[name]
         if not a["n"]:
@@ -254,3 +267,19 @@ def format_agreement(report: dict) -> str:
     if report["ungraded"]:
         out.append(f"\n{report['ungraded']} item(s) left ungraded")
     return "\n".join(out)
+
+
+def format_judges(reports: list[dict]) -> str:
+    """One line per judge, for choosing between candidates on the same sheet."""
+    def fmt(x):
+        return "-" if x is None else f"{x:.2f}"
+
+    lines = ["judge                              faithfulness: agree  kappa  lenient  strict   behavior: agree  kappa"]
+    for r in reports:
+        f, b = r["faithfulness"], r["behavior"]
+        lines.append(
+            f"{(r.get('judge') or '?')[:34]:<34} {fmt(f['agreement']):>19} {fmt(f['kappa']):>6}"
+            f" {f['judge_yes_human_no']:>8} {f['judge_no_human_yes']:>7} {fmt(b['agreement']):>17} {fmt(b['kappa']):>6}"
+        )
+    lines.append("lenient = judge passed what you failed (the worse mistake); strict = the reverse")
+    return "\n".join(lines)

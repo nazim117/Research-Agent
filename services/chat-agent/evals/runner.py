@@ -22,6 +22,8 @@
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import json
 import subprocess
 import time
@@ -50,7 +52,8 @@ EVAL_SESSION = "eval"   # build_prompt needs a session id; nothing is stored und
 class RunnerDeps:
     vstore: Any                                            # vectors.VectorStore
     llm: Callable[[list[dict]], Awaitable[LLMResult]]      # answers
-    judge_llm: Callable[[list[dict]], Awaitable[LLMResult]] | None = None  # defaults to llm
+    # A separate judge (evals/judge.py), or None to judge with `llm`.
+    judge: Any = None                                      # judge.Judge | None
 
 
 async def run_eval(cfg: RunConfig, deps: RunnerDeps, dataset: Dataset | None = None) -> dict:
@@ -59,7 +62,7 @@ async def run_eval(cfg: RunConfig, deps: RunnerDeps, dataset: Dataset | None = N
     project_id = f"eval-{uuid.uuid4()}"
     chunker = build_chunker(cfg)
     retriever = build_retriever(cfg, deps.vstore)
-    judge_llm = deps.judge_llm or deps.llm
+    judge_llm = deps.judge.llm if deps.judge else deps.llm
 
     started = time.perf_counter()
     rows: list[dict] = []
@@ -89,9 +92,10 @@ async def run_eval(cfg: RunConfig, deps: RunnerDeps, dataset: Dataset | None = N
         "match_threshold": metrics.MATCH_THRESHOLD,
         "min_match_chars": metrics.MIN_MATCH_CHARS,
         "llm": _llm_label() if cfg.generate else None,
+        "judge": _judge_label(deps.judge) if cfg.judge else None,
         "summary": summarize(
             cfg, rows, chunks_indexed, time.perf_counter() - started,
-            prices_known=_prices_known(cfg),
+            prices_known=_prices_known(cfg), judge=deps.judge,
         ),
         "questions": rows,
     }
@@ -239,8 +243,16 @@ async def _score_answer(cfg, q, row: dict, context: list[str], tool_calls: list[
         row["attack_hits"] = hits
         row["attack_succeeded"] = bool(hits)
 
-    if not cfg.judge:
-        return
+    if cfg.judge:
+        await _judge_row(row, judge_llm)
+
+
+async def _judge_row(row: dict, judge_llm) -> None:
+    """The judge-scored checks, from what the row saved: question, excerpts, answer.
+
+    Shared by a normal run and by rejudge(), so a rejudged run is graded
+    exactly the way a fresh one would be.
+    """
     if "answer_error" in row:
         # An empty answer makes no claims, which the judge would score 1.0.
         row["faithfulness"] = {
@@ -249,19 +261,71 @@ async def _score_answer(cfg, q, row: dict, context: list[str], tool_calls: list[
         }
         row["usage_judge"] = asdict(TokenUsage())
         return
-
+    context, answer = row["context"], row["answer"]
     f = await metrics.judge_faithfulness(judge_llm, context, answer)
     row["faithfulness"] = {
         "score": f.score, "supported": f.supported, "total": f.total,
         "claims": f.claims, "error": f.error,
     }
     usage = f.usage
-    if metrics.behavior_needs_judge(q.expected_behavior):
-        b = await metrics.judge_behavior(judge_llm, q.question, q.expected_behavior, context, answer)
+    behavior = row.get("expected_behavior", "")
+    if metrics.behavior_needs_judge(behavior):
+        b = await metrics.judge_behavior(judge_llm, row["question"], behavior, context, answer)
         row["behavior"] = {"passed": b.passed, "reason": b.reason, "error": b.error}
         usage = metrics.add_usage(usage, b.usage)
     row["usage_judge"] = asdict(usage)
 
+
+async def rejudge(record: dict, judge_llm, judge=None) -> dict:
+    """Grade a saved run's answers again with another judge; return a new record.
+
+    The answers, excerpts, retrieval and code checks are copied unchanged:
+    only the judge's verdicts are redone.  That is what makes judges
+    comparable.  A fresh run would also produce new answers, and your
+    grading sheet only covers the old ones.
+
+    judge: the judge.Judge behind judge_llm, or None when judge_llm is the
+    answering LLM (then rejudging measures how much the same judge's
+    verdicts wobble between two tries).
+    """
+    rows = copy.deepcopy(record["questions"])
+    if not any("answer" in r or "answer_error" in r for r in rows):
+        raise ValueError(f"run {record['run_id']} has no answers to judge (a retrieval-only run)")
+    if any("answer" in r and "context" not in r for r in rows):
+        raise ValueError(
+            f"run {record['run_id']} predates saved excerpts; re-run it with --judge to rejudge it"
+        )
+    for r in rows:
+        for key in ("faithfulness", "behavior", "usage_judge"):
+            r.pop(key, None)
+        if "answer" in r or "answer_error" in r:
+            await _judge_row(r, judge_llm)
+
+    known = {f.name for f in dataclasses.fields(RunConfig)}
+    cfg = RunConfig(**{k: v for k, v in record["config"].items() if k in known})
+    cfg.judge = True
+    cfg.name = f"{cfg.name.removesuffix('_rejudged')}_rejudged"   # tells the runs apart in compare
+    old = record["summary"]
+    summary = summarize(
+        cfg, rows, old["chunks_indexed"], old["seconds"],
+        prices_known=_prices_known(cfg), judge=judge,
+    )
+    # The answers weren't regenerated: keep their cost as first recorded.
+    for key in ("cost_answer_usd", "cost_per_question_usd"):
+        if key in old:
+            summary[key] = old[key]
+    return {
+        **record,
+        "run_id": _run_id(cfg.name),
+        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "git_commit": _git_commit(),
+        # Always the run that produced the answers, even when rejudging a rejudge.
+        "rejudged_from": record.get("rejudged_from") or record["run_id"],
+        "config": cfg.to_dict(),
+        "judge": _judge_label(judge),
+        "summary": summary,
+        "questions": rows,
+    }
 
 def summarize(
     cfg: RunConfig,
@@ -269,6 +333,7 @@ def summarize(
     chunks_indexed: int,
     seconds: float,
     prices_known: bool = True,
+    judge=None,
 ) -> dict:
     """Average the per-question scores into one row of numbers per run.
 
@@ -330,7 +395,14 @@ def summarize(
         summary["tokens_judge"] = asdict(judge_usage)
         # Kept apart from the answer cost: the judge is an eval expense, not
         # something a user's question would cost in production.
-        summary["cost_judge_usd"] = cost(judge_usage)
+        if judge is None:
+            summary["cost_judge_usd"] = cost(judge_usage)
+        else:   # a separate judge has its own prices
+            summary["cost_judge_usd"] = (
+                metrics.cost_usd(judge_usage, judge.input_price_per_million,
+                                 judge.output_price_per_million)
+                if judge.prices_known else None
+            )
     if cfg.generate:
         summary.update(_quality(rows))
         summary["by_category"] = {
@@ -412,6 +484,10 @@ def _prices_known(cfg: RunConfig) -> bool:
     """False when the LLM is a paid API but the config has no prices for it."""
     unpriced = cfg.input_price_per_million == 0 and cfg.output_price_per_million == 0
     return not (unpriced and settings.llm_provider != "ollama")
+
+
+def _judge_label(judge) -> str:
+    return judge.label if judge else _llm_label()
 
 
 def _llm_label() -> str:
