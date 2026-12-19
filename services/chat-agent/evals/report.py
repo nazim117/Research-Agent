@@ -64,6 +64,9 @@ def compare(runs: list[dict], per_question: bool = False) -> str:
         vals = [r["summary"].get(key) for r in runs]
         if any(v is not None for v in vals):
             metric_rows.append([key, *(_fmt(v, key) for v in vals)])
+    # Which model answered: runs on different LLMs look alike otherwise.
+    if any(r.get("llm") for r in runs):
+        metric_rows.insert(0, ["llm", *(r.get("llm") or "-" for r in runs)])
     out.append(_table(["metric", *names], metric_rows))
     for r in runs:
         if note := r["summary"].get("cost_note"):
