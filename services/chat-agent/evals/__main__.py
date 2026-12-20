@@ -54,6 +54,7 @@ async def _run(args) -> int:
         record = await run_eval(cfg, deps)
         path = save_run(record, args.runs_dir)
         print(f"  saved {path}", file=sys.stderr)
+        _report_judge_errors(record)
         records.append(record)
 
     print(compare(records, per_question=args.questions))
@@ -65,8 +66,11 @@ async def _run(args) -> int:
 def _load_judge():
     from evals.judge import load_judge
     from evals.runner import _llm_label
+    from llm import chat_with_usage
 
-    judge = load_judge()
+    # A decision-model judge can't list an answer's claims itself; the
+    # answering LLM does that part (listing is not judging).
+    judge = load_judge(claims_llm=chat_with_usage)
     print(f"judge: {judge.label if judge else _llm_label() + ' (the answering LLM; set JUDGE_* for another)'}",
           file=sys.stderr)
     return judge
@@ -79,14 +83,37 @@ async def _rejudge(args) -> int:
 
     old = load_run(args.run)
     judge = _load_judge()
-    new = await rejudge(old, judge.llm if judge else chat_with_usage, judge)
+    new = await rejudge(old, judge.scorer if judge else chat_with_usage, judge)
     path = save_run(new, args.runs_dir)
     print(f"saved {path}", file=sys.stderr)
+    _report_judge_errors(new)
     print(compare([old, new]))
     sheet = DEFAULT_GRADES_DIR / f"{new['rejudged_from']}.toml"
     if sheet.exists():
         print(f"\ncheck it against your grades:\n  python -m evals agreement {sheet} --run {path}")
     return 0
+
+
+def _report_judge_errors(record: dict) -> None:
+    """Say why judge calls failed, not just how many.
+
+    A wrong model name or a used-up quota fails every call the same way, and
+    the count alone hides that.  Prints each kind of error once, with how
+    many rows it hit.
+    """
+    kinds: dict[str, list] = {}       # error prefix -> [count, first row id, check, full text]
+    for r in record["questions"]:
+        for check in ("faithfulness", "behavior"):
+            err = (r.get(check) or {}).get("error")
+            if not err or err == "no answer to judge":
+                continue
+            kind = kinds.setdefault(err[:60], [0, r["id"], check, err])
+            kind[0] += 1
+    if not kinds:
+        return
+    print(f"\njudge errors in {record['run_id']}:", file=sys.stderr)
+    for count, qid, check, err in kinds.values():
+        print(f"  {count}x, first on {qid} ({check}):\n    {err[:400]}", file=sys.stderr)
 
 
 def _apply_gate(records: list[dict], gate_path) -> int:

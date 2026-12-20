@@ -71,7 +71,9 @@ python -m evals gate evals/runs/A.json   # gates/default.toml: exit 1 if a code-
 ```
 
 The judge is the answering LLM unless `JUDGE_*` env vars name another
-(`evals/judge.py`; the app never reads them).
+(`evals/judge.py`; the app never reads them). `JUDGE_PROVIDER=gemini_decision`
+uses a decision model (probabilities, not text): the answering LLM lists the
+claims and the decision model checks each one. Cloud judges retry on 429/503.
 
 Questions carry a `category` (typical / edge / adversarial) and an
 `expected_behavior`; adversarial ones carry `forbidden` strings checked by
