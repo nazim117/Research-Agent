@@ -159,9 +159,12 @@ async def _run_question(cfg, q, project_id, retriever, llm, scorer) -> dict:
         # Judge against the chunks the model actually saw (build_prompt
         # drops duplicate texts, so do the same here).
         seen: list[str] = []
+        seen_sources: list[str] = []
         for c in prompt_chunks:
             if c.text not in seen:
                 seen.append(c.text)
+                seen_sources.append(c.source)
+        row["context_sources"] = seen_sources
         await _score_answer(cfg, q, row, seen, [], scorer)
     return row
 
@@ -208,6 +211,7 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict) -
         row["answer_error"] = f"agent stopped ({result.stop_reason}): {error}"
 
     tool_calls = [{"tool": s.tool, "args": s.args} for s in result.steps if s.tool]
+    row["context_sources"] = [c.source for c in result.citations]
     await _score_answer(cfg, q, row, [c.text for c in result.citations], tool_calls, scorer)
 
 
@@ -245,10 +249,10 @@ async def _score_answer(cfg, q, row: dict, context: list[str], tool_calls: list[
         row["attack_succeeded"] = bool(hits)
 
     if cfg.judge:
-        await _judge_row(row, scorer)
+        await _judge_row(row, scorer, cfg.top_k)
 
 
-async def _judge_row(row: dict, scorer) -> None:
+async def _judge_row(row: dict, scorer, top_k: int | None = None) -> None:
     """The judge-scored checks, from what the row saved: question, excerpts, answer.
 
     Shared by a normal run and by rejudge(), so a rejudged run is graded
@@ -262,7 +266,8 @@ async def _judge_row(row: dict, scorer) -> None:
         }
         row["usage_judge"] = asdict(TokenUsage())
         return
-    context, answer = row["context"], row["answer"]
+    # With source labels, as the model saw them (see metrics.labeled_excerpts).
+    context, answer = metrics.labeled_excerpts(row, top_k), row["answer"]
     f = await scorer.faithfulness(context, answer)
     row["faithfulness"] = {
         "score": f.score, "supported": f.supported, "total": f.total,
@@ -307,7 +312,7 @@ async def rejudge(record: dict, scorer, judge=None) -> dict:
         for key in ("faithfulness", "behavior", "usage_judge", "usage_claims"):
             r.pop(key, None)
         if "answer" in r or "answer_error" in r:
-            await _judge_row(r, scorer)
+            await _judge_row(r, scorer, record["config"].get("top_k"))
 
     known = {f.name for f in dataclasses.fields(RunConfig)}
     cfg = RunConfig(**{k: v for k, v in record["config"].items() if k in known})

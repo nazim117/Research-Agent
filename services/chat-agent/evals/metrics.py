@@ -164,6 +164,30 @@ def number_excerpts(context_texts: Sequence[str]) -> str:
     return "\n\n".join(f"[{i + 1}] {t}" for i, t in enumerate(context_texts)) or "(none)"
 
 
+def labeled_excerpts(row: dict, top_k: int | None = None) -> list[str]:
+    """A row's excerpts as the answering model saw them: "source: <label>" over the text.
+
+    The model's prompt names each excerpt's source, and an answer may rely on
+    it ("the 4 March meeting notes say…").  A judge shown only the text can't
+    check that, and calls a correct answer unsupported.
+
+    Runs from before context_sources was saved are rebuilt from what they do
+    have: agent_seen (agent mode) or the first top_k retrieved chunks.  If
+    those don't line up one to one with the excerpts (duplicate chunk texts
+    were dropped), the plain texts are returned unchanged rather than
+    guessing a wrong label.
+    """
+    context = row["context"]
+    sources = row.get("context_sources")
+    if sources is None and "agent_seen" in row:
+        sources = [s["source"] for s in row["agent_seen"]]
+    if sources is None and top_k and "retrieved" in row:
+        sources = [r["source"] for r in row["retrieved"][:top_k]]
+    if not sources or len(sources) != len(context):
+        return list(context)
+    return [f"source: {s}\n{t}" for s, t in zip(sources, context, strict=True)]
+
+
 @dataclass
 class Faithfulness:
     score: float | None          # supported / total; None if the judge's reply was unusable

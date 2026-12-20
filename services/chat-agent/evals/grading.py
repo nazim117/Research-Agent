@@ -92,6 +92,7 @@ def select_items(run: dict, n: int, seed: int = 0) -> list[dict]:
 
 def make_sheet(run: dict, run_path: str | Path, n: int = 20, seed: int = 0) -> str:
     items = select_items(run, n, seed)
+    top_k = run["config"].get("top_k")
     lines = [
         SHEET_HELP,
         f"run = {json.dumps(str(Path(run_path).resolve()))}",
@@ -107,7 +108,7 @@ def make_sheet(run: dict, run_path: str | Path, n: int = 20, seed: int = 0) -> s
             f"category = {json.dumps(r.get('category', 'typical'))}",
             f"question = {json.dumps(r['question'], ensure_ascii=False)}",
             "excerpts = [",
-            *(f"{_toml_str(t)}," for t in r["context"]),
+            *(f"{_toml_str(t)}," for t in metrics.labeled_excerpts(r, top_k)),
             "]",
             f"answer = {_toml_str(r['answer'])}",
         ]

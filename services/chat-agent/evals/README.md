@@ -231,7 +231,9 @@ attention to the first excerpts, and because a smaller top_k is cheaper.
 **faithfulness:** a judge LLM splits the generated answer into claims and
 checks each one against the chunks the model was shown. Score = supported /
 total. Low faithfulness means the model is inventing things or answering from
-its own knowledge. For the unanswerable questions, an answer of "the
+its own knowledge. The judge sees each excerpt with its source label
+(`source: meeting-2026-03-04.md`), exactly as the model did, so an answer
+that names where a fact comes from can be checked. For the unanswerable questions, an answer of "the
 documents don't say" has no claims and scores 1.0; a made-up answer scores
 low. The judge is itself an LLM and can be wrong, which is why every claim
 and verdict is saved in the run file so you can read them.

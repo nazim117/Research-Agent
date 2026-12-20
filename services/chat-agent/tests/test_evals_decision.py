@@ -164,3 +164,48 @@ async def test_post_waits_and_retries_then_gives_up(monkeypatch):
     with patch("evals.judge.httpx.AsyncClient", return_value=client), \
             pytest.raises(HTTPException, match="429"):
         await judge_mod._post("u", {}, {}, 1, "judge", retries=2)
+
+
+# ─── source labels on the judge's excerpts ────────────────────────────────────
+
+def test_labeled_excerpts_use_saved_sources():
+    row = {"context": ["a", "b"], "context_sources": ["x.md", "y.md"]}
+    assert metrics.labeled_excerpts(row) == ["source: x.md\na", "source: y.md\nb"]
+
+
+def test_labeled_excerpts_rebuild_older_runs():
+    plain = {"context": ["a", "b"], "retrieved": [{"source": "x.md"}, {"source": "y.md"}, {"source": "z.md"}]}
+    assert metrics.labeled_excerpts(plain, top_k=2) == ["source: x.md\na", "source: y.md\nb"]
+    agent_row = {"context": ["a"], "agent_seen": [{"source": "x.md", "chunk_index": 0}]}
+    assert metrics.labeled_excerpts(agent_row) == ["source: x.md\na"]
+
+
+def test_labeled_excerpts_never_guess_a_label():
+    # A duplicate chunk text was dropped, so 3 retrieved chunks gave 2 excerpts:
+    # which label goes with which is unknown, so no labels at all.
+    row = {"context": ["a", "b"], "retrieved": [{"source": "x"}, {"source": "y"}, {"source": "z"}]}
+    assert metrics.labeled_excerpts(row, top_k=3) == ["a", "b"]
+    assert metrics.labeled_excerpts({"context": ["a"]}) == ["a"]
+
+
+async def test_rejudge_shows_the_judge_the_source_labels():
+    from evals.runner import rejudge
+    seen = []
+
+    class Scorer:
+        async def faithfulness(self, context, answer):
+            seen.extend(context)
+            return metrics.Faithfulness(1.0, 0, 0, [], TokenUsage())
+
+        async def behavior(self, *a):
+            raise AssertionError("not needed")
+
+    record = {
+        "run_id": "r1", "config": {"name": "baseline", "top_k": 1},
+        "summary": {"chunks_indexed": 1, "seconds": 1.0},
+        "questions": [{"id": "q1", "question": "?", "answerable": False, "retrieval_ms": 1.0,
+                       "expected_behavior": "answer", "answer": "A [1]", "context": ["text"],
+                       "retrieved": [{"source": "meeting-2026-03-04.md"}]}],
+    }
+    await rejudge(record, Scorer())
+    assert seen == ["source: meeting-2026-03-04.md\ntext"]
