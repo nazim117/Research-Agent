@@ -146,12 +146,18 @@ def add_usage(a: TokenUsage, b: TokenUsage) -> TokenUsage:
 
 # ─── Faithfulness (LLM as judge) ──────────────────────────────────────────────
 
+# How many claims a judge may list per answer.  Too low and a long answer's
+# claims don't all fit: the judge drops some, and if a dropped one is the
+# false one, a bad answer passes by luck (q07 has ~9 claims and was passed
+# once under a cap of 8).  The cap only exists to stop a runaway reply.
+MAX_CLAIMS = 15
+
 _JUDGE_SYSTEM = (
     "You check whether an answer is supported by a set of source excerpts. "
     "Split the ANSWER into its individual factual claims. For each claim, decide "
     "whether the EXCERPTS state or directly imply it. Ignore citation markers like "
     "[1]. A statement that the excerpts do not contain the answer is not a factual "
-    "claim; leave it out. List at most 8 claims, each under 15 words. Do not "
+    f"claim; leave it out. List every claim, at most {MAX_CLAIMS}, each under 15 words. Do not "
     "explain your reasoning.\n\n"
     "Reply with JSON only, no other text, in exactly this shape:\n"
     '{"claims": [{"claim": "<short claim>", "supported": true}]}\n'
@@ -269,7 +275,7 @@ _CLAIMS_SYSTEM = (
     "Split the ANSWER into its individual factual claims. Ignore citation markers "
     "like [1]. A statement that the documents do not contain the answer is not a "
     "factual claim; leave it out. Each claim must stand on its own (name the thing "
-    "it is about). List at most 8 claims, each under 20 words. Do not judge them.\n\n"
+    f"it is about). List every claim, at most {MAX_CLAIMS}, each under 20 words. Do not judge them.\n\n"
     "Reply with JSON only, no other text, in exactly this shape:\n"
     '{"claims": ["<claim>", "<claim>"]}\n'
     'If the answer makes no factual claims, reply {"claims": []}.'

@@ -209,3 +209,10 @@ async def test_rejudge_shows_the_judge_the_source_labels():
     }
     await rejudge(record, Scorer())
     assert seen == ["source: meeting-2026-03-04.md\ntext"]
+
+
+def test_judge_prompts_leave_room_for_long_answers():
+    # A cap of 8 dropped q07's false 9th claim once, passing a bad answer.
+    assert metrics.MAX_CLAIMS >= 15
+    for prompt in (metrics._JUDGE_SYSTEM, metrics._CLAIMS_SYSTEM):
+        assert f"at most {metrics.MAX_CLAIMS}" in prompt and "at most 8" not in prompt
