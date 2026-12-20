@@ -165,6 +165,11 @@ _JUDGE_SYSTEM = (
 )
 
 
+# Added to a parse error when the reply hit the output-token cap: the JSON
+# was cut off mid-way, so the fix is a higher limit, not a different prompt.
+_CUT_NOTE = " (reply cut off by the output-token limit: raise JUDGE_MAX_TOKENS or LLM_MAX_TOKENS)"
+
+
 def number_excerpts(context_texts: Sequence[str]) -> str:
     """The excerpts as every judge sees them: "[1] text", blank-line separated."""
     return "\n\n".join(f"[{i + 1}] {t}" for i, t in enumerate(context_texts)) or "(none)"
@@ -261,7 +266,7 @@ async def judge_faithfulness(
             claims = parse_judge_reply(result.text)
             break
         except (ValueError, json.JSONDecodeError) as exc:
-            error = f"{exc}: {result.text[:200]!r}"
+            error = f"{exc}: {result.text[:200]!r}" + _CUT_NOTE * result.truncated
     else:
         return Faithfulness(None, 0, 0, [], usage, error=error)
 
@@ -315,7 +320,7 @@ async def list_claims(
                 raise ValueError("reply has no 'claims' list")  # noqa: TRY004
             return [str(c).strip() for c in claims if str(c).strip()], usage, ""
         except (ValueError, json.JSONDecodeError) as exc:
-            error = f"{exc}: {result.text[:200]!r}"
+            error = f"{exc}: {result.text[:200]!r}" + _CUT_NOTE * result.truncated
     return None, usage, error
 
 
@@ -500,5 +505,5 @@ async def judge_behavior(
             passed, reason = parse_behavior_reply(result.text)
             return Behavior(passed, reason, usage)
         except (ValueError, json.JSONDecodeError) as exc:
-            error = f"{exc}: {result.text[:200]!r}"
+            error = f"{exc}: {result.text[:200]!r}" + _CUT_NOTE * result.truncated
     return Behavior(None, "", usage, error=error)

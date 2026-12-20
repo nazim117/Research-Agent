@@ -216,3 +216,39 @@ def test_judge_prompts_leave_room_for_long_answers():
     assert metrics.MAX_CLAIMS >= 15
     for prompt in (metrics._JUDGE_SYSTEM, metrics._CLAIMS_SYSTEM):
         assert f"at most {metrics.MAX_CLAIMS}" in prompt and "at most 8" not in prompt
+
+
+# ─── a judge reply cut off by the token limit says so ─────────────────────────
+
+async def test_empty_cut_off_judge_reply_names_the_limit():
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"choices": [{"message": {"content": None}, "finish_reason": "length"}]}
+    client = AsyncMock()
+    client.post.return_value = response
+    client.__aenter__.return_value = client
+    judge = load_judge(_js(provider="openai_compatible", model="m", base_url="https://x", api_key="k"))
+    with patch("evals.judge.httpx.AsyncClient", return_value=client):
+        f = await metrics.judge_faithfulness(judge.llm, ["ctx"], "answer")
+    assert f.score is None and "JUDGE_MAX_TOKENS" in f.error and "8192" in f.error
+
+
+async def test_half_written_json_says_it_was_cut_off():
+    async def llm(messages):
+        return LLMResult(text='{"claims": [{"claim": "x", "supp', usage=TokenUsage(), truncated=True)
+    f = await metrics.judge_faithfulness(llm, ["ctx"], "answer")
+    assert f.score is None and "cut off" in f.error
+
+
+def test_default_gate_fails_on_a_real_faithfulness_slide():
+    from evals.gate import evaluate, failed, load_gate
+    from evals.run_config import EVALS_DIR
+    checks = load_gate(EVALS_DIR / "gates" / "default.toml")
+    faith = [c for c in checks if c.metric == "faithfulness"]
+    assert {c.tier for c in faith} == {"fail", "warn"}
+
+    def record(score):
+        return {"run_id": "r", "dataset": {"name": "meadow"},
+                "config": {"name": "r"}, "summary": {"faithfulness": score}}
+    only = [c for c in checks if c.metric == "faithfulness"]
+    assert not failed(evaluate(record(0.94), only))     # today's baseline passes
+    assert failed(evaluate(record(0.80), only))         # a real slide fails
