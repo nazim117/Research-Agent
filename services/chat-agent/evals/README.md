@@ -145,14 +145,50 @@ family's answers tends to be kinder to them (self-preference bias). Set
 app itself never reads these:
 
 ```
-JUDGE_PROVIDER=ollama            # or openai_compatible; unset = judge with the answering LLM
+JUDGE_PROVIDER=ollama            # or openai_compatible, gemini_decision; unset = the answering LLM
 JUDGE_MODEL=qwen3:8b
 JUDGE_BASE_URL=                  # ollama default: OLLAMA_BASE_URL; required for openai_compatible
-JUDGE_API_KEY=                   # openai_compatible only
+JUDGE_API_KEY=                   # cloud providers only
 JUDGE_INPUT_PRICE_PER_MILLION=0  # for cost_judge_usd; 0 = free (ollama) or unknown (cloud)
 JUDGE_OUTPUT_PRICE_PER_MILLION=0
 JUDGE_THINK=false                # ollama: reasoning off by default (slow, and a verdict is short)
+JUDGE_MAX_RETRIES=6              # on 429/503, wait (the provider's hint, else 2, 4, 8 s…) and retry
 ```
+
+A cloud free tier limits requests per minute, so a judged run can hit 429
+("too many requests") partway through. The judge waits and retries; a
+per-day quota is not retried, since waiting seconds can't fix it. After
+`run` and `rejudge`, every kind of judge error is printed once with how many
+answers it hit, so a wrong model name or a spent quota is obvious.
+
+#### Decision models (Gemini Decision)
+
+`JUDGE_PROVIDER=gemini_decision` with `JUDGE_MODEL=gemini-decision-2` uses
+Google's Decisions API. A decision model writes no text: it takes material
+and yes/no questions and returns the probability of "yes" for each. It can't
+make up a verdict in prose, and its probabilities are meant to be calibrated.
+
+It also can't split an answer into claims, so faithfulness takes two steps:
+the answering LLM lists the claims (listing is not judging), then each claim
+becomes one yes/no question, "is this claim supported by the EXCERPTS?",
+answered in a single request. A claim counts as supported when
+P(yes) >= `JUDGE_THRESHOLD` (default 0.5); each verdict keeps its `p_yes`.
+The behavior check is one question: does the answer pass the rule?
+
+```
+JUDGE_PROVIDER=gemini_decision
+JUDGE_MODEL=gemini-decision-2
+JUDGE_API_KEY=<Google AI Studio key>
+JUDGE_INPUT_PRICE_PER_MILLION=0.10   # output tokens are free
+```
+
+`JUDGE_BASE_URL` is ignored here. The claim-listing tokens are the answering
+LLM's and are priced at its rates (`tokens_claims` in the summary), then
+added to `cost_judge_usd`.
+
+The limit to know: the judge only checks the claims the listing step found.
+A claim the listing misses is never judged, so disagreements in `agreement`
+are worth reading claim by claim.
 
 The judge runs at temperature 0, so the same answer gets the same verdict.
 Run files record `judge` next to `llm`, and `compare` shows both.

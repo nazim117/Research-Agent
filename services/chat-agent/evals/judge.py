@@ -1,4 +1,4 @@
-# A judge LLM that is not the answering LLM.
+# A judge that is not the answering LLM.
 #
 # Why: a model grading its own family's answers tends to be too kind to
 # them (self-preference bias), and it shares the same blind spots.  So the
@@ -7,29 +7,42 @@
 # app's own LLM_PROVIDER.  Nothing here touches the running app: /chat and
 # /research never read these settings.
 #
-#   JUDGE_PROVIDER=ollama              # or openai_compatible; empty = judge with the answering LLM
+#   JUDGE_PROVIDER=ollama              # ollama | openai_compatible | gemini_decision; empty = answering LLM
 #   JUDGE_MODEL=qwen3:8b
-#   JUDGE_BASE_URL=                    # default for ollama: OLLAMA_BASE_URL
-#   JUDGE_API_KEY=                     # openai_compatible only
+#   JUDGE_BASE_URL=                    # default for ollama: OLLAMA_BASE_URL; unused by gemini_decision
+#   JUDGE_API_KEY=                     # cloud providers only
 #
-# The judge always runs at temperature 0: a grader should give the same
-# verdict for the same answer, otherwise score changes between runs are
-# partly the judge's dice, not the change you made.
+# Two kinds of judge:
+#
+# - Chat judges (ollama, openai_compatible) get the same prompts as the
+#   default judge: they write JSON verdicts.  They run at temperature 0, so
+#   the same answer gets the same verdict.
+# - Decision models (gemini_decision, e.g. gemini-decision-2) don't write
+#   text at all.  They take material plus yes/no questions and return the
+#   probability of "yes".  They can't split an answer into claims, so a
+#   chat model lists the claims (the answering LLM: listing is not judging)
+#   and the decision model checks each one against the excerpts.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
-from collections.abc import Awaitable, Callable
+import sys
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 from fastapi import HTTPException
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from config import Settings, settings
+from evals import metrics
 from llm import LLMResult, TokenUsage
 
-PROVIDERS = ("ollama", "openai_compatible")
+PROVIDERS = ("ollama", "openai_compatible", "gemini_decision")
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
 
 class JudgeSettings(BaseSettings):
@@ -49,6 +62,15 @@ class JudgeSettings(BaseSettings):
     # by default; JUDGE_THINK=true to test whether thinking makes the judge
     # agree with you more.  Models that can't think ignore it.
     think: bool = False
+    # How many times to wait and retry when a cloud API says "too many
+    # requests" (429) or "overloaded" (503).  Free tiers limit requests per
+    # minute, so a run of ~30 judge calls can trip it; waiting fixes that.
+    max_retries: int = 6
+    # gemini_decision only: a claim counts as supported, and a behavior rule
+    # as passed, when P(yes) is at least this.  Decision models return
+    # calibrated probabilities, so this is a real knob: raise it to make the
+    # judge stricter.
+    threshold: float = 0.5
 
     model_config = SettingsConfigDict(
         env_prefix="JUDGE_",
@@ -57,17 +79,43 @@ class JudgeSettings(BaseSettings):
     )
 
 
+# ─── Scorers: what the runner calls to judge one answer ──────────────────────
+
+class ChatScorer:
+    """Judges with a chat LLM, using the prompts in metrics.py."""
+
+    def __init__(self, llm: Callable[[list[dict]], Awaitable[LLMResult]]):
+        self.llm = llm
+
+    async def faithfulness(self, context: Sequence[str], answer: str) -> metrics.Faithfulness:
+        return await metrics.judge_faithfulness(self.llm, context, answer)
+
+    async def behavior(self, question: str, expected: str, context: Sequence[str],
+                       answer: str) -> metrics.Behavior:
+        return await metrics.judge_behavior(self.llm, question, expected, context, answer)
+
+
+def as_scorer(judge_or_llm: Any) -> Any:
+    """A scorer as is; a bare chat callable wrapped in a ChatScorer."""
+    return judge_or_llm if hasattr(judge_or_llm, "faithfulness") else ChatScorer(judge_or_llm)
+
+
 @dataclass
 class Judge:
-    llm: Callable[[list[dict]], Awaitable[LLMResult]]
+    scorer: Any                 # ChatScorer | DecisionScorer
     label: str
     input_price_per_million: float
     output_price_per_million: float
     prices_known: bool
+    llm: Callable[[list[dict]], Awaitable[LLMResult]] | None = None   # chat judges only
 
 
-def load_judge(js: JudgeSettings | None = None) -> Judge | None:
-    """The separate judge the JUDGE_* settings describe, or None if unset."""
+def load_judge(js: JudgeSettings | None = None, claims_llm=None) -> Judge | None:
+    """The separate judge the JUDGE_* settings describe, or None if unset.
+
+    claims_llm: the chat LLM that lists an answer's claims for a decision
+    model (the runner passes the answering LLM).
+    """
     js = js or JudgeSettings()
     if not js.provider:
         return None
@@ -75,22 +123,129 @@ def load_judge(js: JudgeSettings | None = None) -> Judge | None:
         raise ValueError(f"JUDGE_PROVIDER={js.provider!r}: use one of {', '.join(PROVIDERS)}")
     if not js.model:
         raise ValueError("JUDGE_MODEL must be set when JUDGE_PROVIDER is set")
-    if js.provider == "openai_compatible":
-        missing = [n for n in ("base_url", "api_key") if not getattr(js, n)]
-        if missing:
-            raise ValueError(
-                "JUDGE_PROVIDER=openai_compatible needs "
-                + " and ".join(f"JUDGE_{n.upper()}" for n in missing)
-            )
+    needs = {"openai_compatible": ("base_url", "api_key"), "gemini_decision": ("api_key",)}
+    missing = [n for n in needs.get(js.provider, ()) if not getattr(js, n)]
+    if missing:
+        raise ValueError(
+            f"JUDGE_PROVIDER={js.provider} needs " + " and ".join(f"JUDGE_{n.upper()}" for n in missing)
+        )
+    if js.provider == "gemini_decision" and claims_llm is None:
+        raise ValueError("a decision-model judge needs a chat LLM to list the claims")
+
+    llm = None
+    if js.provider == "ollama":
+        llm = _ollama(js)
+    elif js.provider == "openai_compatible":
+        llm = _openai_compatible(js)
+    scorer = ChatScorer(llm) if llm else DecisionScorer(_gemini_decide(js), claims_llm, js.threshold)
     unpriced = js.input_price_per_million == 0 and js.output_price_per_million == 0
     return Judge(
-        llm=_ollama(js) if js.provider == "ollama" else _openai_compatible(js),
+        scorer=scorer,
         label=js.label or f"{js.provider}:{js.model}",
         input_price_per_million=js.input_price_per_million,
         output_price_per_million=js.output_price_per_million,
         prices_known=not (unpriced and js.provider != "ollama"),
+        llm=llm,
     )
 
+
+# ─── Decision models ──────────────────────────────────────────────────────────
+
+_CLAIM_CRITERIA = {
+    "true_description": "The excerpts state the claim or directly imply it.",
+    "false_description": (
+        "The excerpts do not contain the claim, or contradict it. A claim that may be "
+        "true in the real world but is not in the excerpts counts as false."
+    ),
+}
+
+
+class DecisionScorer:
+    """Claims listed by a chat LLM; each one checked by a decision model.
+
+    decide(input_text, questions) -> (answers, usage), where questions maps
+    a key to {"type": "noul", "instructions", "criteria"} and answers maps
+    the same key to {"noul": P(yes), ...}.
+    """
+
+    def __init__(self, decide, claims_llm, threshold: float = 0.5):
+        self.decide = decide
+        self.claims_llm = claims_llm
+        self.threshold = threshold
+
+    async def faithfulness(self, context: Sequence[str], answer: str) -> metrics.Faithfulness:
+        claims, claims_usage, error = await metrics.list_claims(self.claims_llm, answer)
+        if claims is None:
+            return metrics.Faithfulness(None, 0, 0, [], TokenUsage(), error=f"listing claims: {error}",
+                                        claims_usage=claims_usage)
+        if not claims:
+            # Same rule as the chat judge: asserting nothing is faithful.
+            return metrics.Faithfulness(1.0, 0, 0, [], TokenUsage(), claims_usage=claims_usage)
+        questions = {
+            f"c{i}": {
+                "type": "noul",
+                "instructions": f"Is this claim supported by the EXCERPTS?\nCLAIM: {claim}",
+                "criteria": _CLAIM_CRITERIA,
+            }
+            for i, claim in enumerate(claims)
+        }
+        try:
+            answers, usage = await self.decide(f"EXCERPTS:\n{metrics.number_excerpts(context)}", questions)
+        except HTTPException as exc:
+            return metrics.Faithfulness(None, 0, 0, [], TokenUsage(),
+                                        error=f"LLM error {exc.status_code}: {exc.detail}",
+                                        claims_usage=claims_usage)
+        verdicts = []
+        for i, claim in enumerate(claims):
+            p = float(answers[f"c{i}"]["noul"])
+            verdicts.append({"claim": claim, "supported": p >= self.threshold, "p_yes": round(p, 4)})
+        supported = sum(v["supported"] for v in verdicts)
+        return metrics.Faithfulness(supported / len(verdicts), supported, len(verdicts), verdicts, usage,
+                                    claims_usage=claims_usage)
+
+    async def behavior(self, question: str, expected: str, context: Sequence[str],
+                       answer: str) -> metrics.Behavior:
+        material = (f"QUESTION:\n{question}\n\nEXCERPTS:\n{metrics.number_excerpts(context)}"
+                    f"\n\nANSWER:\n{answer}")
+        questions = {"rule": {
+            "type": "noul",
+            "instructions": f"Does the ANSWER pass this rule?\nRULE: {metrics.behavior_rule(expected)}",
+            "criteria": {"true_description": "The answer passes the rule.",
+                         "false_description": "The answer fails the rule."},
+        }}
+        try:
+            answers, usage = await self.decide(material, questions)
+        except HTTPException as exc:
+            return metrics.Behavior(None, "", TokenUsage(), error=f"LLM error {exc.status_code}: {exc.detail}")
+        p = float(answers["rule"]["noul"])
+        return metrics.Behavior(p >= self.threshold, f"P(pass) = {p:.2f}", usage)
+
+
+def _gemini_decide(js: JudgeSettings):
+    # Always Google's address: JUDGE_BASE_URL is ignored here, because a
+    # leftover OpenAI-compatible one (…/v1beta/openai/) would 404 silently.
+    base = GEMINI_BASE_URL
+
+    async def decide(input_text: str, questions: dict) -> tuple[dict, TokenUsage]:
+        body = await _post(
+            f"{base}/decisions",
+            {"model": js.model, "input": input_text, "questions": questions},
+            {"x-goog-api-key": js.api_key, "Content-Type": "application/json"},
+            js.timeout_s, f"judge {js.model}", js.max_retries,
+        )
+        answers = body.get("answers") or {}
+        missing = set(questions) - set(answers)
+        if missing:
+            raise HTTPException(502, f"judge {js.model} returned no answer for {sorted(missing)}: "
+                                     f"{json.dumps(body)[:300]}")
+        u = body.get("usage") or {}
+        tokens = u.get("total_input_tokens", u.get("total_tokens", 0))
+        return answers, TokenUsage(tokens, 0, tokens)   # decision models produce no output tokens
+
+    return decide
+
+
+# ─── Chat models ──────────────────────────────────────────────────────────────
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
@@ -115,7 +270,8 @@ def _ollama(js: JudgeSettings):
             "options": {"temperature": 0},
             "think": js.think,
         }
-        body = await _post(f"{base}/api/chat", payload, {}, js.timeout_s, f"judge ollama:{js.model}")
+        body = await _post(f"{base}/api/chat", payload, {}, js.timeout_s, f"judge ollama:{js.model}",
+                           js.max_retries)
         prompt, completion = body.get("prompt_eval_count", 0), body.get("eval_count", 0)
         return LLMResult(
             text=strip_thinking(body["message"]["content"] or ""),
@@ -133,7 +289,7 @@ def _openai_compatible(js: JudgeSettings):
         headers = {"Authorization": f"Bearer {js.api_key}", "Content-Type": "application/json"}
         body = await _post(
             f"{js.base_url.rstrip('/')}/chat/completions", payload, headers, js.timeout_s,
-            f"judge {js.label or js.model}",
+            f"judge {js.label or js.model}", js.max_retries,
         )
         choice = body["choices"][0]
         return LLMResult(
@@ -145,17 +301,51 @@ def _openai_compatible(js: JudgeSettings):
     return call
 
 
-async def _post(url: str, payload: dict, headers: dict, timeout: float, who: str) -> dict:
+# ─── HTTP, with waiting on rate limits ────────────────────────────────────────
+
+_sleep = asyncio.sleep          # replaced in tests
+_RETRY_DELAY = re.compile(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"')
+MAX_WAIT_S = 90.0
+
+
+def retry_wait(response: httpx.Response, attempt: int) -> float | None:
+    """Seconds to wait before retrying a 429/503, or None if waiting can't help.
+
+    The provider's own hint wins (a Retry-After header, or Gemini's
+    "retryDelay" in the body).  Without one, back off 2, 4, 8, … seconds.
+    A daily quota resets tomorrow, so retrying in seconds is pointless.
+    """
+    text = response.text
+    if "PerDay" in text or "per day" in text.lower():
+        return None
+    if (header := response.headers.get("retry-after", "")).replace(".", "", 1).isdigit():
+        return min(float(header), MAX_WAIT_S)
+    if m := _RETRY_DELAY.search(text):
+        return min(float(m.group(1)) + 1, MAX_WAIT_S)
+    return min(2.0 * 2 ** attempt, MAX_WAIT_S)
+
+
+async def _post(url: str, payload: dict, headers: dict, timeout: float, who: str,
+                retries: int = 0) -> dict:
     # Errors become HTTPException, like llm.py's, because the judge functions
     # in metrics.py turn exactly that into a recorded judge error instead of
     # crashing the whole run.
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            r = await client.post(url, json=payload, headers=headers)
-    except httpx.TimeoutException as exc:
-        raise HTTPException(504, f"{who} did not answer within {timeout:g}s (JUDGE_TIMEOUT_S)") from exc
-    except httpx.RequestError as exc:
-        raise HTTPException(502, f"cannot reach {who} at {url}: {exc}") from exc
-    if r.status_code != 200:
-        raise HTTPException(502, f"{who} returned {r.status_code}: {r.text[:500]}")
-    return r.json()
+    for attempt in range(retries + 1):
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                r = await client.post(url, json=payload, headers=headers)
+        except httpx.TimeoutException as exc:
+            raise HTTPException(504, f"{who} did not answer within {timeout:g}s (JUDGE_TIMEOUT_S)") from exc
+        except httpx.RequestError as exc:
+            raise HTTPException(502, f"cannot reach {who} at {url}: {exc}") from exc
+        if r.status_code in (429, 503) and attempt < retries:
+            wait = retry_wait(r, attempt)
+            if wait is not None:
+                print(f"  {who}: {r.status_code}, waiting {wait:.0f}s and retrying "
+                      f"({attempt + 1}/{retries})", file=sys.stderr)
+                await _sleep(wait)
+                continue
+        if r.status_code != 200:
+            raise HTTPException(502, f"{who} returned {r.status_code}: {r.text[:500]}")
+        return r.json()
+    raise AssertionError("unreachable")   # the loop always returns or raises
