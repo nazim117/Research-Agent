@@ -321,13 +321,13 @@ vendor APIs directly. Starting these four here — rather than the full
 hot reload (steps 2–3), which is faster for development.
 
 ### 2. Start chat-agent
-
+  
 ```bash
 cd services/chat-agent
 python -m venv venv
 venv\Scripts\activate
 pip install -r requirements.txt
-uvicorn main:app --host 0.0.0.0 --port 8080
+uvicorn main:app --host 0.0.0.0 --port 8090
 ```
 
 On macOS/Linux, activate the environment with:
