@@ -55,7 +55,10 @@ class JudgeSettings(BaseSettings):
     # "unknown" for a cloud API, the same rule as the answer cost.
     input_price_per_million: float = 0.0
     output_price_per_million: float = 0.0
-    max_tokens: int = 2048      # a verdict is short; caps a runaway reply
+    # Caps a runaway reply.  Not small: reasoning models (DeepSeek, Qwen3)
+    # think before the verdict and the thinking counts, so 2048 left long
+    # answers with no verdict at all.  Same default as LLM_MAX_TOKENS.
+    max_tokens: int = 8192
     timeout_s: float = 180.0    # local models on a small GPU are slow
     # Ollama only.  Reasoning models (Qwen3, DeepSeek-R1) think before they
     # answer by default: on an 8 GB GPU that is many seconds per verdict.  Off
@@ -259,6 +262,11 @@ def strip_thinking(text: str) -> str:
     return _THINK.sub("", text).strip()
 
 
+def _cut_off(js: JudgeSettings) -> str:
+    return (f"judge {js.label or js.model} used all {js.max_tokens} output tokens before writing "
+            "a verdict (reasoning models spend tokens thinking first). Raise JUDGE_MAX_TOKENS.")
+
+
 def _ollama(js: JudgeSettings):
     base = js.base_url or settings.ollama_base_url
 
@@ -273,9 +281,14 @@ def _ollama(js: JudgeSettings):
         body = await _post(f"{base}/api/chat", payload, {}, js.timeout_s, f"judge ollama:{js.model}",
                            js.max_retries)
         prompt, completion = body.get("prompt_eval_count", 0), body.get("eval_count", 0)
+        text = body["message"]["content"] or ""
+        truncated = body.get("done_reason") == "length"
+        if truncated and not text.strip():
+            raise HTTPException(502, _cut_off(js))
         return LLMResult(
-            text=strip_thinking(body["message"]["content"] or ""),
+            text=strip_thinking(text),
             usage=TokenUsage(prompt, completion, prompt + completion),
+            truncated=truncated,
         )
 
     return call
@@ -292,10 +305,14 @@ def _openai_compatible(js: JudgeSettings):
             f"judge {js.label or js.model}", js.max_retries,
         )
         choice = body["choices"][0]
+        text = choice["message"].get("content") or ""
+        truncated = choice.get("finish_reason") == "length"
+        if truncated and not text.strip():
+            raise HTTPException(502, _cut_off(js))
         return LLMResult(
-            text=strip_thinking(choice["message"].get("content") or ""),
+            text=strip_thinking(text),
             usage=TokenUsage.from_dict(body.get("usage")),
-            truncated=choice.get("finish_reason") == "length",
+            truncated=truncated,
         )
 
     return call

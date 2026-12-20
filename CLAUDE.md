@@ -77,7 +77,8 @@ claims and the decision model checks each one. Cloud judges retry on 429/503.
 
 Questions carry a `category` (typical / edge / adversarial) and an
 `expected_behavior`; adversarial ones carry `forbidden` strings checked by
-code. Code-computed metrics gate (`fail`); judge-scored ones only `warn`.
+code. Code-computed metrics gate (`fail`); judge-scored ones `warn`, except
+faithfulness, which fails below 0.85 now that the judge is validated.
 
 Test tiers are pytest markers (`pytest.ini`): each `integration` test hits
 exactly one real dependency and `pytest.skip()`s via fixtures in
