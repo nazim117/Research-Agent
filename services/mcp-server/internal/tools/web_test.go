@@ -121,3 +121,23 @@ func TestWebSearchDispatchesToSearxngWhenConfigured(t *testing.T) {
 		t.Errorf("expected SearXNG's result to win dispatch precedence, got %+v", got.Results)
 	}
 }
+
+func TestSearxngSearchNoResultsEncodesEmptyList(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"results":[]}`))
+	}))
+	defer srv.Close()
+
+	res, err := searxngSearch("nothing matches", 5, srv.URL)
+	if err != nil {
+		t.Fatalf("searxngSearch() error = %v", err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(res.Content[0].Text), &raw); err != nil {
+		t.Fatalf("decoding result JSON: %v", err)
+	}
+	if got := string(raw["results"]); got != "[]" {
+		t.Errorf(`"results" = %s, want [] (null crashes callers that iterate it)`, got)
+	}
+}

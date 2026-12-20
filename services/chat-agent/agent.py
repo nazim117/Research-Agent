@@ -20,7 +20,9 @@
 # each provider's tool format.
 #
 # Limits, because a loop can run forever and every turn costs tokens:
-#   - max_steps:  at most this many LLM calls.  The last one is told to answer.
+#   - max_steps:  at most this many LLM calls.  The last one is told to answer;
+#                 if it still doesn't, one rescue call with tools off asks for
+#                 the answer in plain text (so a run can make max_steps + 1 calls).
 #   - max_tokens: a token budget across all calls.  Works with every provider.
 #   - max_cost_usd: a dollar budget, enforced only when prices are known.
 # Budgets are checked AFTER each call (you can't know a call's cost before it
@@ -50,6 +52,8 @@ from mcp_client import MCPError
 logger = logging.getLogger("uvicorn.error")
 
 LLM = Callable[[list[dict]], Awaitable[LLMResult]]
+# Progress callback: receives one event dict per milestone (see run_agent).
+OnEvent = Callable[[dict], Awaitable[None]]
 
 # How much of a tool result the step trace keeps (the model sees all of it).
 _TRACE_CHARS = 500
@@ -67,7 +71,9 @@ class Source:
 
 class ToolError(Exception):
     """A tool failure the model should see and can work around (e.g. web
-    search is down).  Anything else is a bug and propagates."""
+    search is down, or a bad argument).  The loop also turns any other
+    exception from a tool into an observation (and logs it), so one broken
+    tool call never throws away the steps already done."""
 
 
 @dataclass
@@ -108,9 +114,11 @@ def web_search_tool(mcp: Any, limit: int = 5) -> Tool:
             response = await mcp.call("web_search", {"query": _query_arg(args), "limit": limit})
         except MCPError as exc:
             raise ToolError(f"web search failed: {exc}") from exc
+        # "or []": a search with no hits can come back as "results": null.
         return [
             Source(r.get("url", ""), 0, f"{r.get('title', '')}\n{r.get('snippet', '')}".strip())
-            for r in response.get("results", [])
+            for r in (response.get("results") or [])
+            if isinstance(r, dict)
         ]
 
     return Tool(
@@ -214,6 +222,14 @@ def system_prompt(tools: list[Tool], max_steps: int) -> str:
     )
 
 
+FINAL_STEP_IGNORED = "did not answer on the final step"
+
+_RESCUE_NOTE = (
+    "You cannot use any more tools.  Write your final answer to the user's "
+    "question now, as plain text (not JSON), using only the results above "
+    "and citing them like [1].  If they do not answer it, say so."
+)
+
 _FINAL_STEP_NOTE = (
     "This is your last step.  Do not use a tool: reply with your final answer "
     'now, as {"thought": "...", "answer": "..."}, using the results you have.'
@@ -254,9 +270,23 @@ async def run_agent(
     tools: list[Tool],
     llm: LLM,
     limits: AgentLimits | None = None,
+    on_event: OnEvent | None = None,
 ) -> AgentResult:
-    """Run the tool loop for one question.  Reads only: nothing is saved."""
+    """Run the tool loop for one question.  Reads only: nothing is saved.
+
+    on_event, if given, is awaited at each milestone so a caller can show
+    progress live (POST /research/stream does):
+      {"type": "step_start", "step": n, "final": bool}   an LLM call begins
+      {"type": "action", "step": n, "thought", "tool", "args"}   the model decided
+                                                          (tool is None for an answer)
+      {"type": "step_done", "step": {...AgentStep fields}}   the step is finished
+    """
     limits = limits or AgentLimits()
+
+    async def emit(event: dict) -> None:
+        if on_event is not None:
+            await on_event(event)
+
     by_name = {t.name: t for t in tools}
     messages: list[dict] = [
         {"role": "system", "content": system_prompt(tools, limits.max_steps)},
@@ -284,11 +314,13 @@ async def run_agent(
 
         step = AgentStep(step=n)
         steps.append(step)
+        await emit({"type": "step_start", "step": n, "final": final})
         try:
             reply = await llm(messages)
         except HTTPException as exc:
             # Timeout, provider down, or a reply eaten by the token cap.
             step.error = f"LLM error {exc.status_code}: {exc.detail}"
+            await emit(step_done_event(step))
             return result("", "llm_error")
         step.usage = reply.usage
         usage = _add(usage, reply.usage)
@@ -302,14 +334,49 @@ async def run_agent(
             action = None
         if action is not None:
             step.thought = str(action.get("thought", ""))
+            if "answer" not in action:
+                step.tool = str(action.get("tool"))
+                step.args = action.get("args") if isinstance(action.get("args"), dict) else {}
+            await emit({
+                "type": "action", "step": n, "thought": step.thought,
+                "tool": step.tool, "args": step.args,
+            })
 
         if action is not None and "answer" in action:
+            await emit(step_done_event(step))
             return result(str(action["answer"]), "answered")
 
+        if final and action is None and reply.text.strip():
+            # On the last step the model was told to answer.  If it answered
+            # in plain text instead of JSON, that text is the answer: better
+            # than throwing it away for a formatting slip.
+            await emit(step_done_event(step))
+            return result(reply.text.strip(), "answered")
+
         if final:
-            # Told to answer and didn't.  Stop rather than spend more.
-            step.error = "did not answer on the final step"
-            return result("", "budget" if force_final else "max_steps")
+            # Told to answer and didn't (usually it asked for one more tool).
+            # Make exactly one rescue call with tools off, so hitting a limit
+            # still ends in an answer built from what was found.
+            step.error = FINAL_STEP_IGNORED   # step.tool says what it asked for; it did not run
+            await emit(step_done_event(step))
+            stop_reason = "budget" if force_final else "max_steps"
+            messages.append({"role": "user", "content": _RESCUE_NOTE})
+            rescue = AgentStep(step=n + 1, thought="Out of steps: writing the answer from what was found.")
+            steps.append(rescue)
+            await emit({"type": "step_start", "step": rescue.step, "final": True})
+            try:
+                reply = await llm(messages)
+            except HTTPException as exc:
+                rescue.error = f"LLM error {exc.status_code}: {exc.detail}"
+                await emit(step_done_event(rescue))
+                return result("", stop_reason)
+            rescue.usage = reply.usage
+            usage = _add(usage, reply.usage)
+            answer = _rescue_text(reply.text)
+            if not answer:
+                rescue.error = "no answer in the rescue reply"
+            await emit(step_done_event(rescue))
+            return result(answer, "answered" if answer else stop_reason)
 
         # Work out what to tell the model next.
         if action is None:
@@ -320,26 +387,34 @@ async def run_agent(
                 '{"thought": ..., "answer": ...}.'
             )
         elif action.get("tool") not in by_name:
-            step.tool = str(action.get("tool"))
             step.error = "unknown tool"
             observation = (
                 f"There is no tool called {action.get('tool')!r}.  "
                 f"Available tools: {', '.join(by_name)}."
             )
         else:
-            step.tool = action["tool"]
-            step.args = action.get("args") if isinstance(action.get("args"), dict) else {}
             try:
                 found = await by_name[step.tool].run(step.args)
             except ToolError as exc:
                 step.error = str(exc)
                 observation = f"{step.tool} failed: {exc}"
+            except Exception as exc:
+                # A bug or an outage in the tool.  Log it in full for us, and
+                # tell the model, which can try another tool or answer with
+                # what it has.
+                logger.exception("research tool %s crashed", step.tool)
+                step.error = f"{step.tool} crashed: {type(exc).__name__}: {exc}"
+                observation = (
+                    f"{step.tool} failed unexpectedly ({type(exc).__name__}).  "
+                    "Try a different tool or query, or answer with what you have."
+                )
             else:
                 observation = _number_sources(found, citations, ref_by_text, step.tool)
 
         step.observation = observation[:_TRACE_CHARS]
         messages.append({"role": "user", "content": observation})
         logger.info("research step %d: tool=%s args=%s error=%s", n, step.tool, step.args, step.error)
+        await emit(step_done_event(step))
 
         # Budget: stop now if already over, or make the next step the last if
         # one more call about the size of this one would cross the line.
@@ -349,6 +424,34 @@ async def run_agent(
             force_final = True
 
     return result("", "max_steps")  # unreachable: the last step always returns
+
+
+def _rescue_text(text: str) -> str:
+    """The answer in a rescue reply: an {"answer": ...} object if the model
+    still used JSON, "" for another tool call, else the plain text."""
+    try:
+        action = parse_action(text)
+    except ValueError:
+        return text.strip()
+    if "answer" in action:
+        return str(action["answer"]).strip()
+    if "tool" in action:
+        return ""
+    return text.strip()
+
+
+def step_done_event(step: AgentStep) -> dict:
+    return {"type": "step_done", "step": step_to_dict(step)}
+
+
+def step_to_dict(step: AgentStep) -> dict:
+    """An AgentStep as plain JSON (token usage flattened)."""
+    return {
+        "step": step.step, "thought": step.thought, "tool": step.tool,
+        "args": step.args, "observation": step.observation, "error": step.error,
+        "prompt_tokens": step.usage.prompt_tokens,
+        "completion_tokens": step.usage.completion_tokens,
+    }
 
 
 def _number_sources(

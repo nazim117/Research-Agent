@@ -94,7 +94,9 @@ func searxngSearch(query string, limit int, baseURL string) (mcp.ToolCallResult,
 		URL     string `json:"url"`
 		Snippet string `json:"snippet"`
 	}
-	var results []result
+	// Empty slice, not nil: a nil slice encodes as JSON null, and callers
+	// iterating "results" would crash on a search that found nothing.
+	results := []result{}
 	for _, r := range data.Results {
 		if len(results) >= limit {
 			break
@@ -148,7 +150,9 @@ func braveSearch(query string, limit int, apiKey string) (mcp.ToolCallResult, er
 		URL     string `json:"url"`
 		Snippet string `json:"snippet"`
 	}
-	var results []result
+	// Empty slice, not nil: a nil slice encodes as JSON null, and callers
+	// iterating "results" would crash on a search that found nothing.
+	results := []result{}
 	for _, r := range data.Web.Results {
 		if len(results) >= limit {
 			break
@@ -193,7 +197,9 @@ func ddgHtmlSearch(query string, limit int) (mcp.ToolCallResult, error) {
 		URL     string `json:"url"`
 		Snippet string `json:"snippet"`
 	}
-	var results []result
+	// Empty slice, not nil: a nil slice encodes as JSON null, and callers
+	// iterating "results" would crash on a search that found nothing.
+	results := []result{}
 
 	for i, m := range linkMatches {
 		if len(results) >= limit {

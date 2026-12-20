@@ -122,11 +122,30 @@ async def test_step_limit_forces_an_answer_on_the_last_step():
     assert "last step" not in llm.calls[1][-1]["content"]
 
 
-async def test_step_limit_stops_when_the_model_ignores_it():
-    llm = scripted(tool_call("a"), tool_call("b"))
+async def test_ignored_final_step_gets_one_rescue_call_that_answers():
+    # The model asks for another tool on its last step; the rescue call
+    # (tools off, plain text) still produces an answer.
+    llm = scripted(tool_call("a"), tool_call("b"), "Launch is in March [1].")
     r = await run_agent(QUESTION, [search()], llm, AgentLimits(max_steps=2))
-    assert (r.stop_reason, r.answer, len(llm.calls)) == ("max_steps", "", 2)
-    assert r.steps[-1].error == "did not answer on the final step"
+    assert (r.stop_reason, r.answer, len(llm.calls)) == ("answered", "Launch is in March [1].", 3)
+    assert r.steps[1].error == "did not answer on the final step"
+    assert r.steps[1].tool == "search_documents", "what it asked for is kept in the trace"
+    assert len(r.steps) == 3 and r.steps[2].error is None
+    assert "cannot use any more tools" in llm.calls[2][-1]["content"]
+    assert r.usage.total_tokens == 3 * 120, "the rescue call is paid for and counted"
+
+
+async def test_rescue_accepts_a_json_answer_too():
+    llm = scripted(tool_call("a"), tool_call("b"), answer("March [1]."))
+    r = await run_agent(QUESTION, [search()], llm, AgentLimits(max_steps=2))
+    assert (r.stop_reason, r.answer) == ("answered", "March [1].")
+
+
+async def test_step_limit_stops_when_even_the_rescue_asks_for_a_tool():
+    llm = scripted(tool_call("a"), tool_call("b"), tool_call("c"))
+    r = await run_agent(QUESTION, [search()], llm, AgentLimits(max_steps=2))
+    assert (r.stop_reason, r.answer, len(llm.calls)) == ("max_steps", "", 3)
+    assert r.steps[-1].error == "no answer in the rescue reply"
 
 
 async def test_token_budget_forces_the_final_step_early():
@@ -285,3 +304,114 @@ async def test_research_route_end_to_end():
     assert seen == [("p1", "launch")]
     assert "4 steps" in llm.calls[0][0]["content"], "max_steps is capped by the setting"
     assert "web_search" not in llm.calls[0][0]["content"], "web is off unless requested"
+
+
+# ─── Progress events and POST /research/stream ────────────────────────────────
+
+async def test_events_follow_each_step():
+    events = []
+
+    async def on_event(e):
+        events.append(e)
+
+    llm = scripted(tool_call("launch"), answer("March [1]."))
+    await run_agent(QUESTION, [search()], llm, on_event=on_event)
+
+    assert [e["type"] for e in events] == [
+        "step_start", "action", "step_done",
+        "step_start", "action", "step_done",
+    ]
+    assert events[1] == {"type": "action", "step": 1, "thought": "look it up",
+                         "tool": "search_documents", "args": {"query": "launch"}}
+    assert events[2]["step"]["observation"].startswith("search_documents results")
+    assert events[4]["tool"] is None, "an answer is an action with no tool"
+
+
+async def test_events_on_llm_error_end_with_the_failed_step():
+    events = []
+
+    async def on_event(e):
+        events.append(e)
+
+    llm = scripted(HTTPException(504, "slow"))
+    await run_agent(QUESTION, [search()], llm, on_event=on_event)
+    assert [e["type"] for e in events] == ["step_start", "step_done"]
+    assert "504" in events[-1]["step"]["error"]
+
+
+async def test_research_stream_emits_ndjson_events_then_done():
+    from unittest.mock import AsyncMock, patch
+
+    from httpx import ASGITransport, AsyncClient
+
+    import main
+
+    async def fake_retrieve(project_id, query, k, vstore, score_threshold=None, exclude_sources=None):
+        return [Chunk(0.9, "plan.md", 0, "Launch is in March.")]
+
+    llm = scripted(tool_call("launch"), answer("March [1]."))
+    with (
+        patch.object(main.settings, "research_max_tokens", 0),
+        patch("main._require_project", new_callable=AsyncMock),
+        patch("main.rag.retrieve", side_effect=fake_retrieve),
+        patch("main.document_state_store.get_disabled_sources", new_callable=AsyncMock, return_value=set()),
+        patch("main.chat_with_usage", side_effect=llm),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://test") as client:
+            resp = await client.post("/research/stream", json={"project_id": "p1", "message": QUESTION})
+
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("application/x-ndjson")
+    events = [json.loads(line) for line in resp.text.splitlines()]
+    assert [e["type"] for e in events] == [
+        "step_start", "action", "step_done", "step_start", "action", "step_done", "done",
+    ]
+    done = events[-1]
+    assert done["answer"] == "March [1]." and done["stop_reason"] == "answered"
+    assert done["citations"] == [{"ref": 1, "source": "plan.md", "chunk_index": 0}]
+
+
+async def test_web_search_with_null_results_finds_nothing():
+    """mcp-server used to send "results": null for a search with no hits."""
+    found = await agent.web_search_tool(FakeMCP({"query": "q", "count": 0, "results": None})).run({"query": "q"})
+    assert found == []
+
+
+async def test_a_crashing_tool_becomes_an_observation_and_the_agent_still_answers():
+    async def broken(args):
+        raise TypeError("'NoneType' object is not iterable")
+
+    tools = [search(), Tool("web_search", "web_search", broken)]
+    llm = scripted(tool_call("a"), tool_call("b", tool="web_search"), answer("From the documents [1]."))
+    r = await run_agent(QUESTION, tools, llm)
+
+    assert (r.stop_reason, r.answer) == ("answered", "From the documents [1].")
+    assert "TypeError" in r.steps[1].error
+    assert "failed unexpectedly" in llm.calls[2][-1]["content"]
+    assert len(r.citations) == 1, "results from earlier steps are kept"
+
+
+async def test_plain_text_on_the_final_step_is_taken_as_the_answer():
+    llm = scripted(tool_call("a"), "Launch is in March [1].")
+    r = await run_agent(QUESTION, [search()], llm, AgentLimits(max_steps=2))
+    assert (r.stop_reason, r.answer) == ("answered", "Launch is in March [1].")
+
+
+async def test_research_stream_reports_failures_in_band():
+    from unittest.mock import AsyncMock, patch
+
+    from httpx import ASGITransport, AsyncClient
+
+    import main
+
+    # Tool failures become observations, so the in-band error path is for
+    # anything else, such as an unexpected exception from the LLM client.
+    with (
+        patch("main._require_project", new_callable=AsyncMock),
+        patch("main.chat_with_usage", side_effect=scripted(RuntimeError("qdrant is down"))),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://test") as client:
+            resp = await client.post("/research/stream", json={"project_id": "p1", "message": QUESTION})
+
+    events = [json.loads(line) for line in resp.text.splitlines()]
+    assert events[-1] == {"type": "error", "detail": "qdrant is down"}

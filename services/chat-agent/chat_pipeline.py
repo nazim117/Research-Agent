@@ -115,7 +115,8 @@ async def retrieve(
     if web_search:
         try:
             web_response = await deps.mcp.call("web_search", {"query": message, "limit": 5})
-            web_results = web_response.get("results", [])
+            # "or []": a search with no hits can come back as "results": null.
+            web_results = web_response.get("results") or []
         except MCPError as exc:
             # Degrade, don't fail the whole turn — the LLM can still answer
             # from RAG/memory/its own knowledge, just without live results.
