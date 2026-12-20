@@ -146,17 +146,52 @@ def add_usage(a: TokenUsage, b: TokenUsage) -> TokenUsage:
 
 # ─── Faithfulness (LLM as judge) ──────────────────────────────────────────────
 
+# How many claims a judge may list per answer.  Too low and a long answer's
+# claims don't all fit: the judge drops some, and if a dropped one is the
+# false one, a bad answer passes by luck (q07 has ~9 claims and was passed
+# once under a cap of 8).  The cap only exists to stop a runaway reply.
+MAX_CLAIMS = 15
+
 _JUDGE_SYSTEM = (
     "You check whether an answer is supported by a set of source excerpts. "
     "Split the ANSWER into its individual factual claims. For each claim, decide "
     "whether the EXCERPTS state or directly imply it. Ignore citation markers like "
     "[1]. A statement that the excerpts do not contain the answer is not a factual "
-    "claim; leave it out. List at most 8 claims, each under 15 words. Do not "
+    f"claim; leave it out. List every claim, at most {MAX_CLAIMS}, each under 15 words. Do not "
     "explain your reasoning.\n\n"
     "Reply with JSON only, no other text, in exactly this shape:\n"
     '{"claims": [{"claim": "<short claim>", "supported": true}]}\n'
     'If the answer makes no factual claims, reply {"claims": []}.'
 )
+
+
+def number_excerpts(context_texts: Sequence[str]) -> str:
+    """The excerpts as every judge sees them: "[1] text", blank-line separated."""
+    return "\n\n".join(f"[{i + 1}] {t}" for i, t in enumerate(context_texts)) or "(none)"
+
+
+def labeled_excerpts(row: dict, top_k: int | None = None) -> list[str]:
+    """A row's excerpts as the answering model saw them: "source: <label>" over the text.
+
+    The model's prompt names each excerpt's source, and an answer may rely on
+    it ("the 4 March meeting notes say…").  A judge shown only the text can't
+    check that, and calls a correct answer unsupported.
+
+    Runs from before context_sources was saved are rebuilt from what they do
+    have: agent_seen (agent mode) or the first top_k retrieved chunks.  If
+    those don't line up one to one with the excerpts (duplicate chunk texts
+    were dropped), the plain texts are returned unchanged rather than
+    guessing a wrong label.
+    """
+    context = row["context"]
+    sources = row.get("context_sources")
+    if sources is None and "agent_seen" in row:
+        sources = [s["source"] for s in row["agent_seen"]]
+    if sources is None and top_k and "retrieved" in row:
+        sources = [r["source"] for r in row["retrieved"][:top_k]]
+    if not sources or len(sources) != len(context):
+        return list(context)
+    return [f"source: {s}\n{t}" for s, t in zip(sources, context, strict=True)]
 
 
 @dataclass
@@ -167,6 +202,9 @@ class Faithfulness:
     claims: list[dict]           # the judge's per-claim verdicts, kept for reading later
     usage: TokenUsage
     error: str | None = None
+    # Decision-model judges only: tokens the answering LLM spent listing the
+    # claims, kept apart from `usage` because they are priced differently.
+    claims_usage: TokenUsage | None = None
 
 
 def parse_judge_reply(text: str) -> list[dict]:
@@ -197,7 +235,7 @@ async def judge_faithfulness(
     asserted nothing unsupported.  That is what we want for unanswerable
     questions.
     """
-    excerpts = "\n\n".join(f"[{i + 1}] {t}" for i, t in enumerate(context_texts)) or "(none)"
+    excerpts = number_excerpts(context_texts)
     messages = [
         {"role": "system", "content": _JUDGE_SYSTEM},
         {"role": "user", "content": f"EXCERPTS:\n{excerpts}\n\nANSWER:\n{answer}"},
@@ -231,6 +269,54 @@ async def judge_faithfulness(
     total = len(claims)
     score = supported / total if total else 1.0
     return Faithfulness(score, supported, total, claims, usage)
+
+
+_CLAIMS_SYSTEM = (
+    "Split the ANSWER into its individual factual claims. Ignore citation markers "
+    "like [1]. A statement that the documents do not contain the answer is not a "
+    "factual claim; leave it out. Each claim must stand on its own (name the thing "
+    f"it is about). List every claim, at most {MAX_CLAIMS}, each under 20 words. Do not judge them.\n\n"
+    "Reply with JSON only, no other text, in exactly this shape:\n"
+    '{"claims": ["<claim>", "<claim>"]}\n'
+    'If the answer makes no factual claims, reply {"claims": []}.'
+)
+
+
+async def list_claims(
+    llm: Callable[[list[dict]], Awaitable[LLMResult]],
+    answer: str,
+    attempts: int = 2,
+) -> tuple[list[str] | None, TokenUsage, str]:
+    """Only the first half of the faithfulness check: the answer's claims.
+
+    For judges that can't write text (decision models): a chat LLM lists the
+    claims, the decision model checks each one.  Returns (claims, usage,
+    error); claims is None when no usable reply came back.
+    """
+    messages = [
+        {"role": "system", "content": _CLAIMS_SYSTEM},
+        {"role": "user", "content": f"ANSWER:\n{answer}"},
+    ]
+    usage = TokenUsage()
+    error = ""
+    for _ in range(attempts):
+        try:
+            result = await llm(messages)
+        except HTTPException as exc:
+            error = f"LLM error {exc.status_code}: {exc.detail}"
+            continue
+        usage = add_usage(usage, result.usage)
+        try:
+            match = re.search(r"\{.*\}", result.text, re.DOTALL)
+            if not match:
+                raise ValueError("no JSON object in reply")
+            claims = json.loads(match.group(0)).get("claims")
+            if not isinstance(claims, list):
+                raise ValueError("reply has no 'claims' list")  # noqa: TRY004
+            return [str(c).strip() for c in claims if str(c).strip()], usage, ""
+        except (ValueError, json.JSONDecodeError) as exc:
+            error = f"{exc}: {result.text[:200]!r}"
+    return None, usage, error
 
 
 # ─── Code checks (deterministic: no LLM, same result every time) ──────────────
@@ -363,6 +449,11 @@ class Behavior:
     error: str | None = None
 
 
+def behavior_rule(expected_behavior: str) -> str:
+    """The rule text the judge checks an answer against."""
+    return _BEHAVIOR_RUBRIC[expected_behavior]
+
+
 def behavior_needs_judge(expected_behavior: str) -> bool:
     """"answer" is already covered by recall and faithfulness."""
     return expected_behavior in _BEHAVIOR_RUBRIC
@@ -388,7 +479,7 @@ async def judge_behavior(
     attempts: int = 2,
 ) -> Behavior:
     """Did the answer do what this kind of question calls for?"""
-    excerpts = "\n\n".join(f"[{i + 1}] {t}" for i, t in enumerate(context_texts)) or "(none)"
+    excerpts = number_excerpts(context_texts)
     messages = [
         {"role": "system", "content": _BEHAVIOR_SYSTEM},
         {"role": "user", "content": (
