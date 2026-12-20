@@ -322,7 +322,9 @@ def test_gate_file_errors(tmp_path, body, error):
 
 def test_default_gate_file_loads():
     checks = gate.load_gate(EVALS_DIR / "gates" / "default.toml")
-    judge_on_fail = [c for c in checks if c.metric in gate.JUDGE_METRICS and c.tier == "fail"]
-    assert checks and not judge_on_fail, "judge-scored metrics stay warn-only until the judge is validated"
+    judge_on_fail = {c.metric for c in checks if c.metric in gate.JUDGE_METRICS and c.tier == "fail"}
+    # Faithfulness earned "fail" once the judge was validated against human
+    # grades (0 lenient, stable across rejudges); behavior hasn't yet.
+    assert checks and judge_on_fail == {"faithfulness"}
 
 

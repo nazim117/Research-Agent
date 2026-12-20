@@ -212,7 +212,10 @@ much one judge's own verdicts wobble between tries.
 `gates/default.toml` lists minimum scores. `--gate` on `run`, or the `gate`
 command on saved runs, checks them and exits with code 1 if any `fail`-tier
 check misses. Code-scored metrics are `fail`; judge-scored ones are `warn`
-until the agreement check shows the judge matches your grades. A check whose
+until the agreement check shows the judge matches your grades. Faithfulness
+has passed that bar (0 lenient across every rejudge), so it has two bounds:
+it fails below 0.85, far under the baseline's 0.94 to 0.96 so judge wobble
+can't trip it, and warns below 0.93. Behavior stays `warn`. A check whose
 metric a run doesn't have is listed as SKIP, never silently passed.
 
 ## The metrics, in plain terms
