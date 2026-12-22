@@ -251,8 +251,8 @@ class Citation(BaseModel):
 class ResearchRequest(BaseModel):
     project_id: str
     message: str
-    # Offer the agent the web_search tool.  The user decides whether the web
-    # is allowed; the agent decides whether to use it.
+    # Offer the agent the web tools: web_search and read_page.  The user decides
+    # whether the web is allowed; the agent decides whether to use it.
     web_search: bool = False
     # Lower the step limit for this request (cannot exceed RESEARCH_MAX_STEPS).
     max_steps: int | None = Field(default=None, ge=1)
@@ -1044,7 +1044,10 @@ async def post_research(req: ResearchRequest) -> ResearchResponse:
         input_price_per_million=settings.llm_input_price_per_million,
         output_price_per_million=settings.llm_output_price_per_million,
     )
-    tools = agent.production_tools(_chat_deps(), req.project_id, web=req.web_search)
+    tools = agent.production_tools(
+        _chat_deps(), req.project_id, web=req.web_search,
+        question=req.message, page_chars=settings.research_page_chars,
+    )
     result = await agent.run_agent(req.message, tools, chat_with_usage, limits)
 
     logger.info(

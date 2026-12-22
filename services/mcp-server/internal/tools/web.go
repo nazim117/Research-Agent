@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,10 +13,16 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/encoding/htmlindex"
+
 	"mcp-server/internal/mcp"
 )
 
+// webClient calls the search backends, which may be on the private network.
 var webClient = &http.Client{Timeout: 15 * time.Second}
+
+// fetchClient opens pages for web_fetch: public addresses only.
+var fetchClient = newFetchClient(isPublicAddr)
 
 // Compiled once at startup — used by ddgHtmlSearch.
 // DDG lite uses single-quoted class attributes; href precedes the class.
@@ -247,18 +254,25 @@ func cleanText(s string) string {
 	return strings.TrimSpace(strings.Join(strings.Fields(s), " "))
 }
 
-// webFetch fetches the raw text content of a URL.
-// It strips nothing — the agent receives the raw body. For HTML pages the
-// agent should extract what it needs; for JSON APIs it will parse cleanly.
+// maxFetchBytes caps a fetched page.  Raw HTML is mostly markup, so a long
+// article can be several hundred KB before its text is extracted.  A variable
+// so tests can lower it.
+var maxFetchBytes int64 = 2 * 1024 * 1024
+
+// webFetch fetches a public URL and returns its body as UTF-8 text.
+// Markup is left in: turning HTML into readable text is the caller's job
+// (chat-agent uses trafilatura).  Non-text responses such as PDFs and images
+// come back with their content type and an empty body, because their bytes
+// would not survive being put in a JSON string.
 func webFetch(args map[string]any) (mcp.ToolCallResult, error) {
 	rawURL, errResult, err := requireString(args, "url")
 	if errResult != nil {
 		return *errResult, err
 	}
 
-	// Basic URL validation
-	if _, err := url.ParseRequestURI(rawURL); err != nil {
-		return textErr(fmt.Sprintf("invalid URL %q: %v", rawURL, err))
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return textErr(fmt.Sprintf("invalid URL %q: need a full http:// or https:// address", rawURL))
 	}
 
 	req, err := http.NewRequest("GET", rawURL, nil)
@@ -266,26 +280,70 @@ func webFetch(args map[string]any) (mcp.ToolCallResult, error) {
 		return textErr(fmt.Sprintf("build request failed: %v", err))
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; ResearchBot/1.0)")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5")
 
-	resp, err := webClient.Do(req)
+	resp, err := fetchClient.Do(req)
 	if err != nil {
 		return textErr(fmt.Sprintf("fetch failed: %v", err))
 	}
 	defer resp.Body.Close()
 
-	// Cap at 100 KB to avoid overwhelming the agent context.
-	const maxBytes = 100 * 1024
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	// One byte more than the cap, to tell "exactly the cap" from "cut off".
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes+1))
 	if err != nil {
 		return textErr(fmt.Sprintf("read body failed: %v", err))
 	}
+	truncated := int64(len(body)) > maxFetchBytes
+	if truncated {
+		body = body[:maxFetchBytes]
+	}
+
+	contentType := resp.Header.Get("Content-Type")
+	if contentType == "" {
+		contentType = http.DetectContentType(body)
+	}
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		mediaType = strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	}
+	text := ""
+	if isTextType(mediaType) {
+		text = decodeText(body, params["charset"])
+	}
 
 	return textResult(map[string]any{
-		"url":       rawURL,
-		"status":    resp.StatusCode,
-		"body":      string(body),
-		"truncated": len(body) == maxBytes,
+		"url":          rawURL,
+		"final_url":    resp.Request.URL.String(), // differs after a redirect
+		"status":       resp.StatusCode,
+		"content_type": mediaType,
+		"body":         text,
+		"truncated":    truncated,
 	})
+}
+
+func isTextType(mediaType string) bool {
+	return strings.HasPrefix(mediaType, "text/") ||
+		strings.HasSuffix(mediaType, "+xml") || strings.HasSuffix(mediaType, "+json") ||
+		mediaType == "application/xml" || mediaType == "application/json"
+}
+
+// Matches <meta charset="x"> and <meta http-equiv=... content="...; charset=x">.
+var reMetaCharset = regexp.MustCompile(`(?i)<meta[^>]+charset\s*=\s*["']?\s*([a-z0-9_:-]+)`)
+
+// decodeText converts body to UTF-8.  The charset comes from the HTTP header,
+// else from a <meta> tag near the top, else UTF-8 is assumed.
+func decodeText(body []byte, charset string) string {
+	if charset == "" {
+		if m := reMetaCharset.FindSubmatch(body[:min(len(body), 4096)]); m != nil {
+			charset = string(m[1])
+		}
+	}
+	if enc, err := htmlindex.Get(charset); err == nil {
+		if decoded, err := enc.NewDecoder().Bytes(body); err == nil {
+			body = decoded
+		}
+	}
+	return strings.ToValidUTF8(string(body), "\uFFFD")
 }
 
 func webDefinitions() []mcp.ToolDefinition {
@@ -304,7 +362,7 @@ func webDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "web_fetch",
-			Description: "Fetch the content of a URL and return it as text. Use to read a specific page or API endpoint found via web_search. Responses are capped at 100 KB.",
+			Description: "Fetch a public web page and return its body as text, with status, content type and final URL. HTML is returned as is. Private and local network addresses are refused, and PDFs and other binary files return an empty body. Capped at 2 MB.",
 			InputSchema: mcp.JSONSchema{
 				Type: "object",
 				Properties: map[string]mcp.Property{
