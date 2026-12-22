@@ -5,7 +5,7 @@
 # later you can still tell exactly what produced a number.
 #
 # The chunker and retriever are chosen by NAME from the registries below.
-# Adding hybrid search or a reranker later means writing a class that
+# Adding a reranker later means writing a class that
 # satisfies rag.Retriever, registering it under a new name, and pointing a
 # config at it: the runner, metrics and reports don't change.
 
@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from rag import Chunker, DenseRetriever, FixedSizeChunker, Retriever
+from rag import Chunker, DenseRetriever, FixedSizeChunker, HybridRetriever, Retriever
 
 EVALS_DIR = Path(__file__).parent
 DEFAULT_DATASET = EVALS_DIR / "datasets" / "meadow" / "dataset.toml"
@@ -118,7 +118,9 @@ RETRIEVERS: dict[str, Callable[[RunConfig, Any], Retriever]] = {
     "dense": lambda c, vstore: DenseRetriever(
         vstore=vstore, k=c.retrieve_k, score_threshold=c.score_threshold,
     ),
-    # "hybrid": lambda c, vstore: HybridRetriever(vstore, k=c.retrieve_k, **c.retriever_options),
+    "hybrid": lambda c, vstore: HybridRetriever(
+        vstore=vstore, k=c.retrieve_k, score_threshold=c.score_threshold, **c.retriever_options,
+    ),
     # "rerank": lambda c, vstore: Reranked(DenseRetriever(...), **c.retriever_options),
 }
 

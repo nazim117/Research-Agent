@@ -217,14 +217,6 @@ class VectorStore:
         Returns:
             List of Hit objects ordered by score descending (most similar first).
         """
-        query_filter = _project_filter(project_id)
-        if exclude_sources:
-            query_filter = Filter(
-                must=query_filter.must,
-                must_not=[
-                    FieldCondition(key="source", match=MatchAny(any=exclude_sources))
-                ],
-            )
         try:
             results = await self._client.search(
                 collection_name=collection,
@@ -234,7 +226,7 @@ class VectorStore:
                 score_threshold=score_threshold,
                 # The filter is the whole point of this method:
                 # Qdrant will only consider points where project_id matches.
-                query_filter=query_filter,
+                query_filter=_project_filter(project_id, exclude_sources),
             )
         except Exception as exc:
             raise HTTPException(
@@ -271,11 +263,15 @@ class VectorStore:
             ) from exc
 
     async def scroll_payloads(
-        self, collection: str, project_id: str
+        self,
+        collection: str,
+        project_id: str,
+        exclude_sources: list[str] | None = None,
     ) -> list[dict]:
         """Return all payload dicts for a project by scrolling without a query vector.
 
-        Used by rag.list_sources to count distinct sources without embedding a query.
+        Used by rag.list_sources to count distinct sources without embedding a
+        query, and by rag.keyword_search, which scores every chunk's text.
         Pages through the collection until Qdrant returns next_offset=None.
         """
         payloads: list[dict] = []
@@ -284,10 +280,10 @@ class VectorStore:
             while True:
                 results, next_offset = await self._client.scroll(
                     collection_name=collection,
-                    scroll_filter=_project_filter(project_id),
+                    scroll_filter=_project_filter(project_id, exclude_sources),
                     with_payload=True,
                     with_vectors=False,
-                    limit=100,
+                    limit=1000,
                     offset=offset,
                 )
                 payloads.extend(r.payload for r in results)
@@ -387,11 +383,12 @@ class VectorStore:
             ) from exc
 
 
-def _project_filter(project_id: str) -> Filter:
-    """Build a Qdrant Filter matching points with the given project_id.
+def _project_filter(project_id: str, exclude_sources: list[str] | None = None) -> Filter:
+    """Build a Qdrant Filter matching points with the given project_id,
+    optionally leaving out some document sources.
 
-    Kept as a module-level helper so search() and delete_by_project() build
-    the filter in exactly the same way.  One definition, one chance to get
+    Kept as a module-level helper so every read and delete builds the filter
+    in exactly the same way.  One definition, one chance to get
     it wrong.
     """
     return Filter(
@@ -400,5 +397,9 @@ def _project_filter(project_id: str) -> Filter:
                 key=PROJECT_ID_KEY,
                 match=MatchValue(value=project_id),
             )
-        ]
+        ],
+        must_not=(
+            [FieldCondition(key="source", match=MatchAny(any=exclude_sources))]
+            if exclude_sources else None
+        ),
     )

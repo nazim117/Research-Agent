@@ -11,6 +11,7 @@
 #   - pass -e LLM_PROVIDER=ollama to docker run / docker compose
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -113,6 +114,13 @@ class Settings(BaseSettings):
     # use that as the default cutoff so off-topic queries don't drag in
     # irrelevant chunks (e.g. "what is your name" pulling in Welcome.md at score 0).
     rag_score_threshold: float = 0.5
+
+    # How document chunks are found: "dense" (embeddings only) or "hybrid"
+    # (embeddings plus BM25 keyword search; see rag.HybridRetriever).
+    # Switching needs no re-ingest: both read the same stored chunks.  Dense is
+    # the default because hybrid only wins on exact identifiers (error codes,
+    # versions); see "Hybrid search vs embeddings only" in evals/README.md.
+    rag_retriever: Literal["dense", "hybrid"] = "dense"
 
     # How many document chunks to retrieve per /chat request (before the
     # duplicate-text filter).  More chunks = more context but a longer prompt.

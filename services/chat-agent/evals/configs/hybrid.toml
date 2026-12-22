@@ -1,0 +1,6 @@
+# Hybrid search (embeddings + BM25 keywords, fused by rank) on the baseline's
+# chunking and top_k, so the only difference from baseline.toml is the search.
+retriever = "hybrid"
+chunk_size = 500
+chunk_overlap = 50
+top_k = 3

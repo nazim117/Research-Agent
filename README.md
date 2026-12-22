@@ -247,6 +247,7 @@ hand-editing `.env` — see [Quick Start](#quick-start).
 | `QDRANT_COLLECTION` | `conversations` | Conversation vector collection |
 | `QDRANT_DOCS_COLLECTION` | `documents` | Document vector collection |
 | `MEMORY_SEARCH_K` | `5` | Number of conversation memory hits |
+| `RAG_RETRIEVER` | `dense` | How document chunks are found: `dense` (embeddings) or `hybrid` (embeddings plus keyword search). Try `hybrid` if you ask about exact codes, versions or ids. No re-ingest needed |
 
 Minimal local `.env` for Ollama chat (embeddings need no config — the bundled
 `embeddings` service handles that on its own):
