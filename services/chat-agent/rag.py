@@ -30,10 +30,12 @@
 # This is separate from the "conversations" collection so document search and
 # conversation memory search never interfere with each other.
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Protocol
 
+import bm25
 from config import settings
 from embeddings import embed
 from vectors import VectorStore
@@ -52,7 +54,9 @@ class SourceSummary:
 @dataclass
 class Chunk:
     """One retrieved document chunk from the RAG pipeline."""
-    score: float        # cosine similarity to the query (higher = more relevant)
+    # Higher = more relevant.  Cosine similarity from dense retrieval; a
+    # rank-fusion score (about 0.01-0.03) from HybridRetriever.
+    score: float
     source: str         # the label passed to ingest() — usually a filename or URL
     chunk_index: int    # position of this chunk in the original document (0-based)
     text: str           # the chunk text itself
@@ -304,3 +308,124 @@ class DenseRetriever:
             score_threshold=self.score_threshold,
             exclude_sources=exclude_sources,
         )
+
+
+async def keyword_search(
+    project_id: str,
+    query: str,
+    k: int,
+    vstore: VectorStore,
+    min_coverage: float = 0.0,
+    exclude_sources: set[str] | None = None,
+) -> list[Chunk]:
+    """Find the k chunks in one project that best match the query's words (BM25).
+
+    Reads the text of all the project's chunks and scores them here, rather
+    than using Qdrant's sparse vectors, for two reasons: it works on documents
+    that are already ingested (sparse vectors would need every document
+    ingested again), and word rarity is computed within the project, where
+    Qdrant computes it over the whole collection, i.e. across projects.
+    The price is that the work grows with the size of the project.
+
+    Args:
+        min_coverage: Drop chunks holding less than this share (0-1) of the
+                      query's terms, weighted by rarity.  Without it, one
+                      shared everyday word is enough to be a "match".  Chunks
+                      containing an identifier from the query (ERR_4032, 1.4)
+                      are always kept: in a long question the identifier is
+                      a small share of the words but the whole point.
+
+    Returns:
+        Chunks ordered best first.  score is the BM25 score.
+    """
+    payloads = await vstore.scroll_payloads(
+        collection=settings.qdrant_docs_collection,
+        project_id=project_id,
+        exclude_sources=sorted(exclude_sources) if exclude_sources else None,
+    )
+    # Qdrant returns points in id order, and ids are random: sort so that
+    # equal scores always come back in the same order.
+    payloads.sort(key=lambda p: (p.get("source", ""), p.get("chunk_index", 0)))
+    # In a thread, so a large project doesn't stall other requests.
+    matches = await asyncio.to_thread(bm25.rank, query, [p.get("text", "") for p in payloads])
+    return [
+        Chunk(
+            score=m.score,
+            source=payloads[m.index].get("source", ""),
+            chunk_index=payloads[m.index].get("chunk_index", 0),
+            text=payloads[m.index].get("text", ""),
+        )
+        for m in matches
+        if m.exact_id or m.coverage >= min_coverage
+    ][:k]
+
+
+# Reciprocal rank fusion constant.  60 is the value from the original paper
+# (Cormack et al., 2009) and the usual default: large enough that being found
+# by both searches beats being first in only one of them.
+RRF_K = 60
+
+
+def fuse_rankings(rankings: list[list[Chunk]], k: int) -> list[Chunk]:
+    """Merge ranked lists with reciprocal rank fusion; return the best k.
+
+    Each chunk scores the sum of 1 / (RRF_K + rank) over the lists it is in.
+    Only positions are used, because cosine similarities (0-1) and BM25
+    scores (unbounded) are not on a common scale.  Ties keep the order of the
+    lists, so the first list wins them.
+    """
+    fused: dict[tuple[str, int, str], Chunk] = {}
+    for ranking in rankings:
+        seen: set[tuple[str, int, str]] = set()
+        for chunk in ranking:
+            key = (chunk.source, chunk.chunk_index, chunk.text)
+            if key in seen:   # the same document ingested twice counts once
+                continue
+            seen.add(key)
+            points = 1 / (RRF_K + len(seen))
+            previous = fused[key].score if key in fused else 0.0
+            fused[key] = Chunk(previous + points, *key)
+    return sorted(fused.values(), key=lambda c: -c.score)[:k]
+
+
+@dataclass
+class HybridRetriever:
+    """Embedding search and keyword search together, merged by rank.
+
+    Each search contributes its best `candidates` chunks.  score_threshold
+    applies to the embedding side only; min_coverage is the keyword side's
+    equivalent, so an off-topic question can still come back empty.
+    """
+    vstore: VectorStore
+    k: int = 3
+    score_threshold: float | None = None
+    candidates: int = 20
+    min_coverage: float = 0.5
+
+    async def retrieve(
+        self,
+        project_id: str,
+        query: str,
+        *,
+        exclude_sources: set[str] | None = None,
+    ) -> list[Chunk]:
+        pool = max(self.k, self.candidates)
+        dense, keyword = await asyncio.gather(
+            retrieve(
+                project_id, query, k=pool, vstore=self.vstore,
+                score_threshold=self.score_threshold,
+                exclude_sources=exclude_sources,
+            ),
+            keyword_search(
+                project_id, query, k=pool, vstore=self.vstore,
+                min_coverage=self.min_coverage,
+                exclude_sources=exclude_sources,
+            ),
+        )
+        return fuse_rankings([dense, keyword], self.k)
+
+
+def default_retriever(vstore: VectorStore) -> Retriever:
+    """The retriever /chat and /research use, chosen by RAG_RETRIEVER."""
+    cls = {"dense": DenseRetriever, "hybrid": HybridRetriever}[settings.rag_retriever]
+    return cls(vstore=vstore, k=settings.rag_top_k, score_threshold=settings.rag_score_threshold)

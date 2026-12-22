@@ -140,3 +140,26 @@ async def test_docs_collection_upsert_search(real_vstore, unique_project):
     results = await real_vstore.search(coll, unique_project, vector, k=5)
     assert len(results) >= 1
     assert results[0].payload.get("source") == "doc:test.md"
+
+
+# ─── scroll_payloads ─────────────────────────────────────────────────────────
+
+async def test_scroll_payloads_filters_project_and_excluded_sources(real_vstore, unique_project):
+    """Keyword search reads chunks through scroll_payloads, so it must honour
+    the same project and disabled-source filters as vector search."""
+    coll = settings.qdrant_docs_collection
+    project_b = str(uuid.uuid4())
+    for project, source in [
+        (unique_project, "on.md"), (unique_project, "off.md"), (project_b, "other.md"),
+    ]:
+        await real_vstore.upsert(
+            collection=coll, project_id=project, vector=[0.2] * 768,
+            payload={"source": source, "chunk_index": 0, "text": source},
+        )
+    try:
+        everything = await real_vstore.scroll_payloads(coll, unique_project)
+        enabled = await real_vstore.scroll_payloads(coll, unique_project, exclude_sources=["off.md"])
+        assert {p["source"] for p in everything} == {"on.md", "off.md"}
+        assert {p["source"] for p in enabled} == {"on.md"}
+    finally:
+        await real_vstore.delete_by_project(coll, project_b)

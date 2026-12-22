@@ -148,7 +148,8 @@ which runs four steps an eval harness or agent loop can also call alone:
    6 messages), embed the user message (`embeddings.py`, via the bundled TEI
    service at `EMBEDDINGS_BASE_URL` — not Ollama), search Qdrant
    `conversations` (memory), then `deps.retriever` (default
-   `rag.DenseRetriever`, top `RAG_TOP_K`) over `documents` minus
+   `rag.DenseRetriever`; `RAG_RETRIEVER=hybrid` picks `rag.HybridRetriever`,
+   which adds BM25 keyword search; top `RAG_TOP_K`) over `documents` minus
    disabled sources — all filtered by `project_id`. If the request has
    `web_search: true` (a UI toggle — the LLM never decides this itself), call
    mcp-server's `web_search` tool; an `MCPError` degrades to a note in the
@@ -211,7 +212,8 @@ snapshot diff. The fixture is force-added because `.gitignore` ignores
 `main.py` is route wiring only — business logic lives in per-concern modules:
 `projects.py`, `memory.py` (conversation history), `vectors.py` (Qdrant wrapper
 + project filtering), `embeddings.py`, `rag.py` (chunk/ingest/retrieve, plus
-the swappable `Chunker` / `Retriever` protocols), `chat_pipeline.py` (the
+the swappable `Chunker` / `Retriever` protocols), `bm25.py` (pure keyword
+scoring for the hybrid retriever), `chat_pipeline.py` (the
 `/chat` steps above), `agent.py` (the `/research` loop), `llm.py` (provider
 dispatch, plus the `LLM_MAX_TOKENS` / `LLM_TIMEOUT_S` limits), `transcript.py`, `flashcards.py`,
 `document_state.py`, `briefing.py` / `standup.py` (LLM-generated summaries),

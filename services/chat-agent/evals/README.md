@@ -270,6 +270,33 @@ chunk that only clips the first few words doesn't. The loader also checks
 that every passage really appears in its document, so a typo fails at load
 time instead of showing up as a mysterious recall of 0.
 
+## Hybrid search vs embeddings only
+
+`configs/hybrid.toml` adds BM25 keyword search to the baseline
+(`rag.HybridRetriever`). Measured on 2026-12-22, with the bge-base model:
+
+| Test | Metric | Dense | Hybrid |
+|---|---|---|---|
+| This dataset (22 answerable questions) | recall@3 | 0.93 | 0.89 |
+| | MRR | 0.92 | 0.91 |
+| BEIR SciFact test (5,183 abstracts, first 500 characters; 300 questions) | recall@3 | 0.72 | 0.71 |
+| | MRR@10 | 0.67 | 0.66 |
+| 200 look-alike error codes, short question | recall@3 | 0.93 | 1.00 |
+| The same codes inside a long question | recall@3 | 0.63 | 1.00 |
+
+On ordinary questions hybrid is level or slightly worse; the differences on
+this dataset come from two questions (q02 down, q03 up). On exact identifiers
+it is clearly better. That is why `RAG_RETRIEVER` defaults to `dense`. The
+error-code test is synthetic and built to need exact matching, so read it as
+"this failure exists and hybrid fixes it", not as an average gain.
+
+`min_coverage = 0.5` was picked over 0.3 on SciFact's 809 separate training
+questions. Only the first row pair can be reproduced from this repo; the
+other tests were one-off scripts.
+
+Keyword search reads every chunk in the project on each query: about 0.1 s at
+1,000 chunks, 0.6 s at 5,000 and 2.8 s at 20,000 (4-core cloud machine).
+
 ## Adding things
 
 - **Questions:** add a `[[questions]]` block to the dataset and copy the
@@ -279,7 +306,7 @@ time instead of showing up as a mysterious recall of 0.
 - **A config:** copy a file in `configs/`. Every key and default is in
   `run_config.py`; unknown keys are rejected so typos don't silently fall back
   to defaults.
-- **Hybrid search or a reranker:** write a class with the `rag.Retriever`
+- **A reranker or another retriever:** write a class with the `rag.Retriever`
   interface, register it in `RETRIEVERS` in `run_config.py`, and set
   `retriever = "<name>"` (plus `retriever_options`) in a config. The runner,
   metrics and reports don't change.

@@ -1088,11 +1088,7 @@ def _chat_deps() -> chat_pipeline.ChatDeps:
         store=store,
         vstore=vstore,
         embed=embed,
-        retriever=rag.DenseRetriever(
-            vstore=vstore,
-            k=settings.rag_top_k,
-            score_threshold=settings.rag_score_threshold,
-        ),
+        retriever=rag.default_retriever(vstore),
         llm=chat_with_usage,
         mcp=_mcp,
         document_state_store=document_state_store,
