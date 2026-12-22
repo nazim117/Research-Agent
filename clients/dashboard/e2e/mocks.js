@@ -27,7 +27,7 @@ export const FIXTURES = {
 
   chatReply: {
     reply: 'Based on the documentation, the answer is yes.',
-    citations: [{ ref: 1, source: 'source:DOC-1', chunk_index: 0 }],
+    citations: [{ ref: 1, source: 'source:DOC-1', chunk_index: 0, text: 'We decided to ship on Friday.' }],
     session_id: 'default',
   },
 
@@ -71,7 +71,12 @@ export const FIXTURES = {
  */
 export async function mockApi(page, overrides = {}) {
   // Clear localStorage before each test so project selection doesn't bleed.
-  await page.addInitScript(() => { localStorage.clear(); });
+  // Mark onboarding as done: on a first visit the setup wizard opens over the
+  // whole app and swallows every click.
+  await page.addInitScript(() => {
+    localStorage.clear();
+    localStorage.setItem('onboardingStatus', 'completed');
+  });
 
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url());

@@ -245,6 +245,7 @@ class Citation(BaseModel):
     ref: int  # 1-based reference number matching [N] in the reply text.
     source: str  # The source label (e.g. "notes.md") — or a URL for web results.
     chunk_index: int  # Position of this chunk in the original document (0-based); 0 for web results.
+    text: str  # The passage given to the LLM; title + snippet for web results.
 
 
 class ResearchRequest(BaseModel):
@@ -255,12 +256,6 @@ class ResearchRequest(BaseModel):
     web_search: bool = False
     # Lower the step limit for this request (cannot exceed RESEARCH_MAX_STEPS).
     max_steps: int | None = Field(default=None, ge=1)
-
-
-class ResearchCitation(BaseModel):
-    ref: int
-    source: str
-    chunk_index: int
 
 
 class ResearchStep(BaseModel):
@@ -277,7 +272,7 @@ class ResearchStep(BaseModel):
 class ResearchResponse(BaseModel):
     answer: str  # "" when the loop stopped without one (see stop_reason)
     stop_reason: str  # answered | max_steps | budget | llm_error
-    citations: list[ResearchCitation]
+    citations: list[Citation]
     steps: list[ResearchStep]  # the trace: what the agent did at each step
     prompt_tokens: int
     completion_tokens: int
@@ -292,7 +287,9 @@ class ChatResponse(BaseModel):
 
 class HistoryMessageOut(BaseModel):
     role: str     # "user" or "assistant".
-    content: str  # The message text (citations are not persisted).
+    content: str  # The message text.
+    # Empty for user messages and for replies saved before citations were stored.
+    citations: list[Citation] = []
 
 
 class IngestRequest(BaseModel):
@@ -1020,7 +1017,7 @@ async def post_chat(req: ChatRequest) -> ChatResponse:
     return ChatResponse(
         reply=turn.reply,
         citations=[
-            Citation(ref=c.ref, source=c.source, chunk_index=c.chunk_index)
+            Citation(ref=c.ref, source=c.source, chunk_index=c.chunk_index, text=c.text)
             for c in turn.citations
         ],
     )
@@ -1059,7 +1056,7 @@ async def post_research(req: ResearchRequest) -> ResearchResponse:
         answer=result.answer,
         stop_reason=result.stop_reason,
         citations=[
-            ResearchCitation(ref=c.ref, source=c.source, chunk_index=c.chunk_index)
+            Citation(ref=c.ref, source=c.source, chunk_index=c.chunk_index, text=c.text)
             for c in result.citations
         ],
         steps=[
@@ -1112,12 +1109,12 @@ async def get_history(
 
     Lets the dashboard restore the conversation on page load instead of
     starting blank — messages are already durably stored in SQLite by
-    /chat (store.append), this just exposes them for reading. Citations are
-    not persisted, so replayed assistant messages won't show their sources.
+    /chat (store.append), this just exposes them for reading, along
+    with the citations saved next to each assistant reply.
     """
     await _require_project(project_id)
-    rows = await store.history(project_id, session_id, limit=limit)
-    return [HistoryMessageOut(role=r["role"], content=r["content"]) for r in rows]
+    rows = await store.history_with_citations(project_id, session_id, limit=limit)
+    return [HistoryMessageOut(**r) for r in rows]
 
 
 @app.get("/memory/search", response_model=list[MemoryHit])

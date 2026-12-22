@@ -337,8 +337,10 @@ async def test_two_chunks_produce_ordered_citations():
     assert resp.status_code == 200
     data = resp.json()
     assert len(data["citations"]) == 2
-    assert data["citations"][0] == {"ref": 1, "source": "source:DOC-1", "chunk_index": 0}
-    assert data["citations"][1] == {"ref": 2, "source": "notes.md", "chunk_index": 2}
+    assert data["citations"][0] == {"ref": 1, "source": "source:DOC-1", "chunk_index": 0,
+                                    "text": "First chunk content"}
+    assert data["citations"][1] == {"ref": 2, "source": "notes.md", "chunk_index": 2,
+                                    "text": "Second chunk content"}
 
     # Both [1] and [2] must appear in the knowledge block sent to the LLM.
     knowledge_block = next(
@@ -433,7 +435,8 @@ async def test_web_search_on_injects_results_and_citations():
     )
 
     data = resp.json()
-    assert data["citations"] == [{"ref": 1, "source": "https://example.com/a", "chunk_index": 0}]
+    assert data["citations"] == [{"ref": 1, "source": "https://example.com/a", "chunk_index": 0,
+                                  "text": "Example result\nAbout example A."}]
 
     web_block = next(
         (m for m in captured_messages if "WEB SEARCH RESULTS" in m.get("content", "")),

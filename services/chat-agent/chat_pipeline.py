@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from llm import LLMResult
@@ -170,6 +170,7 @@ class PromptCitation:
     ref: int          # 1-based
     source: str       # source label, or a URL for web results
     chunk_index: int  # chunk position in the source document; 0 for web results
+    text: str         # the passage the model saw; title + snippet for web results
 
 
 @dataclass
@@ -231,10 +232,15 @@ def build_prompt(message: str, session_id: str, ctx: ChatContext) -> Prompt:
     # Citations: ref is 1-based and matches the [N] numbers injected into the
     # prompt below. Web results continue the same numbering after doc chunks.
     citations = [
-        PromptCitation(ref=i + 1, source=c.source, chunk_index=c.chunk_index)
+        PromptCitation(ref=i + 1, source=c.source, chunk_index=c.chunk_index, text=c.text)
         for i, c in enumerate(relevant_chunks)
     ] + [
-        PromptCitation(ref=len(relevant_chunks) + i + 1, source=r["url"], chunk_index=0)
+        PromptCitation(
+            ref=len(relevant_chunks) + i + 1,
+            source=r["url"],
+            chunk_index=0,
+            text=f"{r['title']}\n{r['snippet']}".strip(),
+        )
         for i, r in enumerate(web_results)
     ]
 
@@ -348,8 +354,10 @@ async def save(
     message: str,
     query_vec: list[float],
     reply: str,
+    citations: list[PromptCitation],
 ) -> None:
-    """Persist the turn to conversation memory (SQLite + Qdrant).
+    """Persist the turn to conversation memory (SQLite + Qdrant).  Citations go
+    to SQLite only, so a reloaded conversation can still show its passages.
 
     The ONLY place the pipeline writes memory.  Runs after the LLM call, so a
     failed LLM call leaves no half-saved turn behind.
@@ -362,7 +370,10 @@ async def save(
         payload={"session_id": session_id, "role": "user", "content": message},
     )
 
-    await deps.store.append(project_id, session_id, "assistant", reply)
+    await deps.store.append(
+        project_id, session_id, "assistant", reply,
+        citations=[asdict(c) for c in citations],
+    )
     reply_vec = await deps.embed(reply)
     await deps.vstore.upsert(
         deps.memory_collection,
@@ -418,7 +429,7 @@ async def run_chat(
         result.usage.total_tokens,
     )
 
-    await save(deps, project_id, session_id, message, ctx.query_vec, result.text)
+    await save(deps, project_id, session_id, message, ctx.query_vec, result.text, prompt.citations)
 
     return ChatTurn(
         reply=result.text,

@@ -93,3 +93,86 @@ test.describe('chat flow', () => {
   });
 
 });
+
+test.describe('citation passages', () => {
+
+  const citations = [
+    { ref: 1, source: 'notes.md', chunk_index: 4, text: 'Decision: extend the cookie TTL to 24h.\nOwner: Alex.' },
+    { ref: 2, source: 'https://example.com/auth', chunk_index: 0, text: 'Auth lib 2.1\nFixes cookie expiry.' },
+  ];
+
+  async function openChat(page, overrides) {
+    await mockApi(page, overrides);
+    await page.goto('/');
+    const select = page.getByTestId('project-select');
+    await expect(select).toContainText(FIXTURES.project.name);
+    await select.selectOption(FIXTURES.project.id);
+    await expect(page.getByTestId('chat-input')).toBeVisible();
+  }
+
+  async function ask(page, reply) {
+    await openChat(page, { chat: { reply, citations } });
+    await page.getByTestId('chat-input').fill('question');
+    await page.getByTestId('chat-send').click();
+    return page.getByTestId('chat-message').last();
+  }
+
+  test('clicking a marker shows its passage, Escape closes it', async ({ page }) => {
+    const message = await ask(page, 'We extended the TTL [1]. A fix shipped upstream [2].');
+    const marker = message.getByTestId('citation-ref').first();
+    await marker.click();
+
+    const dialog = page.getByTestId('passage-dialog');
+    await expect(dialog).toContainText('[1] notes.md');
+    await expect(dialog).toContainText('Chunk 4');
+    await expect(page.getByTestId('passage-text')).toHaveText(citations[0].text);
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(marker).toBeFocused();
+  });
+
+  test('a web citation shows its snippet and links to the page', async ({ page }) => {
+    const message = await ask(page, 'A fix shipped upstream [2].');
+    await message.getByTestId('citation-ref').click();
+    const dialog = page.getByTestId('passage-dialog');
+    await expect(dialog).toContainText('Fixes cookie expiry.');
+    await expect(dialog.getByRole('link')).toHaveAttribute('href', 'https://example.com/auth');
+
+    await dialog.getByRole('button', { name: 'Close passage' }).click();
+    await expect(dialog).toHaveCount(0);
+  });
+
+  test('the sources list opens passages, clicking outside closes', async ({ page }) => {
+    const message = await ask(page, 'No markers in this one.');
+    await message.getByText('Sources (2)').click();
+    await message.getByRole('button', { name: '[1] notes.md' }).click();
+    await expect(page.getByTestId('passage-text')).toHaveText(citations[0].text);
+
+    await page.mouse.click(5, 5);
+    await expect(page.getByTestId('passage-dialog')).toHaveCount(0);
+  });
+
+  test('only markers with a source behind them become buttons', async ({ page }) => {
+    const message = await ask(page, 'Both [1, 2], in **bold [1]**, unknown [9], code `items[1]`, [1](https://example.com).');
+    await expect(message.getByTestId('citation-ref')).toHaveText(['1', '2', '1']);
+    await expect(message).toContainText('unknown [9]');
+    await expect(message.locator('code')).toHaveText('items[1]');
+  });
+
+  test('markers still work when the model adds its own reference list', async ({ page }) => {
+    const message = await ask(page, 'Extended the TTL [1].\n\n[1]: notes.md');
+    await message.getByTestId('citation-ref').click();
+    await expect(page.getByTestId('passage-text')).toHaveText(citations[0].text);
+  });
+
+  test('passages are still there after a reload', async ({ page }) => {
+    await openChat(page, { history: [
+      { role: 'user', content: 'earlier question', citations: [] },
+      { role: 'assistant', content: 'Earlier answer [1].', citations },
+    ] });
+    await page.getByTestId('chat-message').getByTestId('citation-ref').click();
+    await expect(page.getByTestId('passage-text')).toHaveText(citations[0].text);
+  });
+
+});

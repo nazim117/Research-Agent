@@ -167,6 +167,15 @@ which runs four steps an eval harness or agent loop can also call alone:
    reply + vector. It runs after the LLM call, so a failed call persists
    nothing.
 
+Each citation carries the passage `text` the model was given (title + snippet
+for web results), on `/chat`, `/research` and `GET /projects/{id}/history`.
+`save` stores them as JSON in `messages.citations`: a copy, so an old answer
+still shows what the model read after its document is re-ingested or deleted.
+`ConversationStore.history()` leaves citations out because its rows go
+straight to the LLM; the UI's route uses `history_with_citations()`. In the
+dashboard, `remarkCitations.js` turns `[N]` into buttons and `Citations.jsx`
+renders them and the passage dialog.
+
 ### The agent: `POST /research` (`agent.py`)
 
 A second answer path next to `/chat`. Instead of one retrieval and one LLM

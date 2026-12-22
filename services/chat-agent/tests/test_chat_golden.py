@@ -93,8 +93,8 @@ async def _run_turn():
         calls.append(["store.history", project_id, session_id, limit])
         return [dict(m) for m in RECENT]
 
-    async def fake_append(project_id, session_id, role, content):
-        calls.append(["store.append", project_id, session_id, role, content])
+    async def fake_append(project_id, session_id, role, content, citations=None):
+        calls.append(["store.append", project_id, session_id, role, content, citations])
 
     async def fake_embed(text):
         calls.append(["embed", text])
