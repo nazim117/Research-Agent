@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import ReactMarkdown from 'react-markdown';
 import * as api from './api.js';
+import { CitedMarkdown, CitationList, PassageDialog } from './Citations.jsx';
 import {
   IconX, IconSettings, IconRefresh, IconUpload, IconLoader,
   IconSearch, IconBook, IconBot, IconClipboard, IconSun, IconCheck, IconAlert,
@@ -434,6 +434,7 @@ function ChatPane({ projectId }) {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [webSearchEnabled, setWebSearchEnabled] = useState(false);
+  const [openCitation, setOpenCitation] = useState(null);
   const bottomRef = useRef(null);
 
   useEffect(() => {
@@ -493,23 +494,10 @@ function ChatPane({ projectId }) {
           <div key={i} className={`message ${m.role === 'user' ? 'user' : ''}`}>
             <div className={`bubble ${m.role === 'user' ? 'user' : 'ai'}`} data-testid={m.role === 'user' ? 'chat-message-user' : 'chat-message'}>
               <div className="prose">
-                <ReactMarkdown>{m.content}</ReactMarkdown>
+                <CitedMarkdown text={m.content} citations={m.citations} onOpen={setOpenCitation} />
               </div>
               {m.citations?.length > 0 && (
-                <details className="sources-panel" data-testid="citations">
-                  <summary className="sources-summary">Sources ({m.citations.length})</summary>
-                  <ul className="sources-list">
-                    {m.citations.map(c => (
-                      <li key={c.ref} className="sources-item" data-testid="citation-item">
-                        {c.source.startsWith('http') ? (
-                          <>[{c.ref}] <a href={c.source} target="_blank" rel="noreferrer">{c.source}</a></>
-                        ) : (
-                          <>[{c.ref}] {c.source} · chunk {c.chunk_index}</>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </details>
+                <CitationList citations={m.citations} onOpen={setOpenCitation} />
               )}
             </div>
           </div>
@@ -557,6 +545,10 @@ function ChatPane({ projectId }) {
           {busy ? '…' : 'Send →'}
         </button>
       </div>
+
+      {openCitation && (
+        <PassageDialog citation={openCitation} onClose={() => setOpenCitation(null)} />
+      )}
     </div>
   );
 }

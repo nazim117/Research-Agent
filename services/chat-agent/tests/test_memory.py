@@ -17,6 +17,7 @@
 #   tells pytest-asyncio to treat every async test function as asyncio without
 #   needing the decorator explicitly, but we add it explicitly here for clarity.
 
+import aiosqlite
 import pytest
 
 from memory import ConversationStore
@@ -151,3 +152,72 @@ async def test_reset_wipes_messages(tmp_path):
 # Tell pytest-asyncio to run all async tests in this file under asyncio.
 # This is equivalent to adding @pytest.mark.asyncio to every test above.
 pytestmark = pytest.mark.asyncio
+
+CITATIONS = [{"ref": 1, "source": "notes.md", "chunk_index": 2, "text": "The passage, naïve “quotes” and all."}]
+
+
+@pytest.mark.asyncio
+async def test_citations_roundtrip_but_stay_out_of_llm_history(tmp_path):
+    """Citations come back for the UI; history() keeps the LLM's message shape."""
+    store = await make_store(tmp_path)
+    await store.append("p1", "s1", "user", "q")
+    await store.append("p1", "s1", "assistant", "a [1]", citations=CITATIONS)
+
+    rows = await store.history_with_citations("p1", "s1")
+    assert [r["citations"] for r in rows] == [[], CITATIONS]
+    assert await store.history("p1", "s1") == [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a [1]"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_init_adds_citations_to_an_older_database(tmp_path):
+    """A pre-citations messages table is upgraded in place, keeping its rows."""
+    db_path = str(tmp_path / "old.db")
+    async with aiosqlite.connect(db_path) as db:
+        await db.execute(
+            """CREATE TABLE messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL,
+                session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL,
+                created_at TEXT DEFAULT (datetime('now')))"""
+        )
+        await db.execute(
+            "INSERT INTO messages (project_id, session_id, role, content) "
+            "VALUES ('p1', 's1', 'assistant', 'old reply')"
+        )
+        await db.commit()
+
+    store = ConversationStore(db_path)
+    await store.init()
+    await store.init()  # every restart runs it again
+    await store.append("p1", "s1", "assistant", "new reply", citations=CITATIONS)
+
+    rows = await store.history_with_citations("p1", "s1")
+    assert [(r["content"], r["citations"]) for r in rows] == [
+        ("old reply", []), ("new reply", CITATIONS),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_history_route_returns_saved_citations(tmp_path):
+    """GET /projects/{id}/history is how the dashboard gets them after a reload."""
+    from unittest.mock import AsyncMock, patch
+
+    from httpx import ASGITransport, AsyncClient
+
+    import main
+
+    store = await make_store(tmp_path)
+    await store.append("p1", "default", "user", "q")
+    await store.append("p1", "default", "assistant", "a [1]", citations=CITATIONS)
+    with (
+        patch("main.store", store),
+        patch("main._require_project", new_callable=AsyncMock),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://test") as client:
+            resp = await client.get("/projects/p1/history")
+    assert resp.json() == [
+        {"role": "user", "content": "q", "citations": []},
+        {"role": "assistant", "content": "a [1]", "citations": CITATIONS},
+    ]

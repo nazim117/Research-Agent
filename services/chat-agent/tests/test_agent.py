@@ -279,7 +279,8 @@ async def test_research_route_end_to_end():
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["answer"] == "March [1]." and body["stop_reason"] == "answered"
-    assert body["citations"] == [{"ref": 1, "source": "plan.md", "chunk_index": 0}]
+    assert body["citations"] == [{"ref": 1, "source": "plan.md", "chunk_index": 0,
+                                  "text": "Launch is in March."}]
     assert [s["tool"] for s in body["steps"]] == ["search_documents", None]
     assert body["total_tokens"] == 240 and body["cost_usd"] is None
     assert seen == [("p1", "launch")]
