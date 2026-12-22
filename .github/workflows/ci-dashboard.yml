@@ -49,7 +49,9 @@ jobs:
           retention-days: 7
 
   e2e:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest is now 26.04, which the locked Playwright (1.60) can't
+    # install a browser on. Unpin after upgrading Playwright to one that can.
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: clients/dashboard
