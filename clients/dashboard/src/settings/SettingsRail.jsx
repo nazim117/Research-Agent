@@ -1,3 +1,5 @@
+import { IconNotion } from '../icons.jsx';
+
 const GROUPS = [
   {
     label: 'Setup',
@@ -6,7 +8,12 @@ const GROUPS = [
       { id: 'llm-models', label: 'LLM Models' },
       { id: 'embeddings', label: 'Embeddings' },
       { id: 'web-search', label: 'Web search' },
-      { id: 'mcp', label: 'MCP' },
+    ],
+  },
+  {
+    label: 'MCP',
+    tabs: [
+      { id: 'notion', label: 'Notion', Icon: IconNotion },
     ],
   },
   {
@@ -35,7 +42,7 @@ export default function SettingsRail({ activeTab, onSelectTab }) {
                     onClick={() => onSelectTab(tab.id)}
                     data-testid={`settings-tab-${tab.id}`}
                   >
-                    <span className="wizard-rail-dot" />
+                    {tab.Icon ? <tab.Icon /> : <span className="wizard-rail-dot" />}
                     {tab.label}
                   </button>
                 </li>

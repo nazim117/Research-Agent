@@ -248,7 +248,7 @@ function NotionSource({ notion, onToggle, onOpenSettings }) {
   );
 }
 
-function LeftPane({ projectId, sourcesKey, onSourcesChange, onOpenMcpSettings, setToast }) {
+function LeftPane({ projectId, sourcesKey, onSourcesChange, onOpenNotionSettings, setToast }) {
   const [busy, setBusy] = useState(false);
   const [url, setUrl] = useState('');
   const [searchQ, setSearchQ] = useState('');
@@ -467,7 +467,7 @@ function LeftPane({ projectId, sourcesKey, onSourcesChange, onOpenMcpSettings, s
             ))
           )}
           {notion && (
-            <NotionSource notion={notion} onToggle={handleToggleNotion} onOpenSettings={onOpenMcpSettings} />
+            <NotionSource notion={notion} onToggle={handleToggleNotion} onOpenSettings={onOpenNotionSettings} />
           )}
         </div>
 
@@ -1527,8 +1527,8 @@ export default function App() {
         projectId={activeId}
         sourcesKey={sourcesKey}
         onSourcesChange={() => setSourcesKey(k => k + 1)}
-        onOpenMcpSettings={() => {
-          localStorage.setItem('settingsTab', JSON.stringify('mcp'));
+        onOpenNotionSettings={() => {
+          localStorage.setItem('settingsTab', JSON.stringify('notion'));
           setShowSettings(true);
         }}
         setToast={setToast}

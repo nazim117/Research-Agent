@@ -251,8 +251,8 @@ the user turns it on there (`ProjectConnections`, table `project_connections`).
 `/research/deep` and the evals don't get them. Sign-in returns to
 `PUBLIC_BASE_URL` (default `http://localhost:8090`), and a cookie ties it to
 the browser that started it. A second service: another `Connection` plus a
-module like `notion.py`, and an entry in the dashboard's Settings > MCP
-(`McpTab.jsx`), which lists the services. `tests/notion_stand_in.py` is a real MCP server with a
+module like `notion.py`, and a tab under MCP in the dashboard's
+`SettingsRail.jsx`, which has one per service. `tests/notion_stand_in.py` is a real MCP server with a
 real OAuth sign-in for the tests.
 
 ### Deep research: `POST /research/deep` (`deep_research.py`)

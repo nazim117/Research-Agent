@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { IconX } from '../icons.jsx';
+import { IconNotion, IconX } from '../icons.jsx';
 import { useLocalStorageState } from '../shared/useLocalStorageState.js';
 import SettingsRail from './SettingsRail.jsx';
 import GeneralTab from './tabs/GeneralTab.jsx';
 import LlmModelsTab from './tabs/LlmModelsTab.jsx';
 import EmbeddingsTab from './tabs/EmbeddingsTab.jsx';
 import WebSearchTab from './tabs/WebSearchTab.jsx';
-import McpTab from './tabs/McpTab.jsx';
+import NotionTab from './tabs/NotionTab.jsx';
 import AdvancedTab from './tabs/AdvancedTab.jsx';
 import MarketplaceTab from './tabs/MarketplaceTab.jsx';
 import '../wizard/wizard.css';
@@ -17,7 +17,7 @@ const TAB_TITLES = {
   'llm-models': 'LLM Models',
   embeddings: 'Embeddings',
   'web-search': 'Web search',
-  mcp: 'MCP',
+  notion: 'Notion',
   advanced: 'Advanced',
   marketplace: 'Marketplace',
 };
@@ -61,6 +61,7 @@ export default function SettingsPage({ onClose, projects, activeId, onSelectProj
         <div className="settings-content">
           <div className="settings-tab-scroll">
             <div className="wizard-step-title">
+              {activeTab === 'notion' && <IconNotion />}
               {TAB_TITLES[activeTab]}
               {activeTab === 'advanced' && hasUnsavedChanges && (
                 <span className="settings-dirty-badge">unsaved</span>
@@ -79,7 +80,7 @@ export default function SettingsPage({ onClose, projects, activeId, onSelectProj
             {activeTab === 'llm-models' && <LlmModelsTab />}
             {activeTab === 'embeddings' && <EmbeddingsTab />}
             {activeTab === 'web-search' && <WebSearchTab />}
-            {activeTab === 'mcp' && <McpTab />}
+            {activeTab === 'notion' && <NotionTab />}
             {activeTab === 'advanced' && <AdvancedTab onDirtyChange={setHasUnsavedChanges} setToast={setToast} />}
             {activeTab === 'marketplace' && <MarketplaceTab />}
           </div>

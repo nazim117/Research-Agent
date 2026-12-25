@@ -60,7 +60,7 @@ async def connected(connection):
 
 async def test_signing_in_and_out(connection, server, tmp_path):
     assert (await connection.status()).state == "not_connected"
-    with pytest.raises(NotConnected, match="Settings > MCP"):
+    with pytest.raises(NotConnected, match="Settings > Notion"):
         await connection.call("notion-search", {"query": "plan"})
 
     back = await approve(await connection.start("browser-1"))

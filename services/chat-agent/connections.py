@@ -119,7 +119,7 @@ class Connection:
         if tool not in self.tools:
             raise ValueError(f"{tool!r} is not an allowed tool of {self.name}")
         if (await self.status()).state != "connected":
-            raise NotConnected(f"{self.label} is not connected.  The user can connect it in Settings > MCP")
+            raise NotConnected(f"{self.label} is not connected.  The user can connect it in Settings > {self.label}")
         try:
             async with Client(
                 self.server_url, auth=self._auth, read_timeout_seconds=_CALL_TIMEOUT_S,
@@ -147,7 +147,7 @@ class Connection:
         if isinstance(exc, AuthorizationRequiredError):
             return NotConnected(
                 f"{self.label} no longer accepts the connection.  The user can connect it again in "
-                "Settings > MCP"
+                f"Settings > {self.label}"
             )
         logger.warning("%s: call failed: %r", self.name, exc)
         if isinstance(exc, MCPError):

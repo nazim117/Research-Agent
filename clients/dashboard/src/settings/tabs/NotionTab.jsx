@@ -8,7 +8,7 @@ const STATUS = {
   expired: 'Notion no longer accepts the connection. Connect it again.',
 };
 
-function NotionService() {
+export default function NotionTab() {
   const [connection, setConnection] = useState(null); // { state, workspace }
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false); // approval is open in another tab
@@ -63,49 +63,42 @@ function NotionService() {
     }
   }
 
-  const connected = connection?.state === 'connected';
-  return (
-    <div className="wizard-status-row" data-testid="mcp-service-notion">
-      <div className="wizard-status-main">
-        <div className="wizard-status-name">Notion</div>
-        <div className="wizard-status-detail">
-          Searches and reads the pages of your workspace. It never changes anything in Notion.
-        </div>
-        <div className={`wizard-status-detail ${connection?.state === 'expired' ? 'error' : ''}`} role="status">
-          {connected && <IconCheck />} {connection ? STATUS[connection.state] : !error && 'Loading...'}
-          {connected && connection.workspace && ` to ${connection.workspace}`}
-          {waiting && !connected && '. Approve it in the tab that opened, then come back here.'}
-        </div>
-        {error && (
-          <div className="wizard-status-detail error" role="alert"><IconAlert /> {error}</div>
-        )}
-      </div>
-      {connected ? (
-        <button className="btn btn-secondary btn-sm" onClick={handleDisconnect} disabled={busy} aria-label="Disconnect Notion">
-          Disconnect
-        </button>
-      ) : (
-        <button className="btn btn-primary btn-sm" onClick={handleConnect} disabled={busy || !connection} aria-label="Connect Notion">
-          {busy ? <><IconLoader className="spin" /> Opening...</> : 'Connect'}
-        </button>
-      )}
-    </div>
-  );
-}
+  if (!connection && !error) return <p className="no-data">Loading...</p>;
 
-export default function McpTab() {
+  const connected = connection?.state === 'connected';
   return (
     <div className="settings-section">
       <div className="wizard-step-desc">
-        Connect outside services through MCP (Model Context Protocol), so the
-        assistant can use them as sources and cite them. What it reads there is
-        sent to your language model, like your documents.
+        Let the assistant search and read your Notion workspace, and cite its
+        pages. It can only read: it never changes anything in Notion. The parts
+        it reads are sent to your language model, like your documents.
       </div>
       <div className="wizard-step-desc">
-        After connecting a service, turn it on in the Sources panel of each
-        project that may use it.
+        After connecting, turn Notion on in the Sources panel of each project
+        that may use it.
       </div>
-      <NotionService />
+
+      {connection && (
+        <div className={`wizard-status-detail ${connection.state === 'expired' ? 'error' : ''}`} role="status">
+          {connected && <IconCheck />} {STATUS[connection.state]}
+          {connected && connection.workspace && ` to ${connection.workspace}`}
+          {waiting && !connected && '. Approve it in the tab that opened, then come back here.'}
+        </div>
+      )}
+
+      <div className="row-gap-sm mt-12">
+        {connected ? (
+          <button className="btn btn-secondary" onClick={handleDisconnect} disabled={busy}>Disconnect</button>
+        ) : (
+          <button className="btn btn-primary" onClick={handleConnect} disabled={busy}>
+            {busy ? <><IconLoader className="spin" /> Opening Notion...</> : 'Connect Notion'}
+          </button>
+        )}
+      </div>
+
+      {error && (
+        <div className="wizard-status-detail mt-8 error" role="alert"><IconAlert /> {error}</div>
+      )}
     </div>
   );
 }

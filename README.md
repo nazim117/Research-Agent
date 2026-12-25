@@ -239,7 +239,7 @@ hand-editing `.env` — see [Quick Start](#quick-start).
 | `SEARXNG_BASE_URL` | `http://localhost:8085` | Address of the bundled SearXNG (see `docker-compose.yml`'s `searxng` service) |
 | `EXA_API_KEY` | empty | Needed when `SEARCH_PROVIDER=exa` |
 | `BRAVE_SEARCH_API_KEY` | empty | Needed when `SEARCH_PROVIDER=brave` |
-| `PUBLIC_BASE_URL` | `http://localhost:8090` | Address of the chat-agent as your browser reaches it. Notion returns here after you connect it in Settings > MCP. Must be https unless it is localhost |
+| `PUBLIC_BASE_URL` | `http://localhost:8090` | Address of the chat-agent as your browser reaches it. Notion returns here after you connect it in Settings > Notion. Must be https unless it is localhost |
 | `SQLITE_PATH` | `chat.db` | SQLite database path |
 | `PORT` | `8080` | FastAPI port |
 | `QDRANT_URL` | `http://localhost:6333` | Qdrant URL |
