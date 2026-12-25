@@ -66,7 +66,7 @@ class RunConfig:
     # a tool call.
     agent_fake_web_search: bool = False
     deep_max_questions: int = 4         # researchers per round
-    deep_max_rounds: int = 3
+    deep_max_rounds: int = 2
     deep_max_tokens: int = 300_000      # budget per question, all researchers together; 0 = off
     deep_evidence_chars: int = 48_000   # passages given to the report writer
 

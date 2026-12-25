@@ -337,11 +337,14 @@ def parse_action(text: str) -> dict:
 
     Models often wrap JSON in ``` fences or add a sentence around it, so take
     the first {...} that parses rather than requiring a pure JSON reply.
+    strict=False accepts real line breaks inside a string, which models write
+    in longer answers although JSON wants them as \\n.
     """
+    decoder = json.JSONDecoder(strict=False)
     start = text.find("{")
     while start != -1:
         try:
-            obj, _ = json.JSONDecoder().raw_decode(text[start:])
+            obj, _ = decoder.raw_decode(text[start:])
         except json.JSONDecodeError:
             start = text.find("{", start + 1)
             continue

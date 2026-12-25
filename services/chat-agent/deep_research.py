@@ -16,7 +16,7 @@
 #      no single prompt has to hold everything that was read.
 #   3. Gap check: one LLM call looks for what is missing or contradictory.
 #      What it asks becomes the next round of step 2, until nothing is
-#      missing, or the rounds or the budget run out.
+#      missing, a round finds nothing new, or the rounds or the budget run out.
 #   4. Report: one LLM call writes it from the findings and the passages they
 #      cite.  Code then checks that every paragraph cites a passage that
 #      exists, and asks for one correction if not.
@@ -67,7 +67,7 @@ _BUSY = re.compile(r"returned (429|503)\b")
 @dataclass
 class DeepLimits:
     max_questions: int = 4          # researchers per round
-    max_rounds: int = 3             # rounds of research; 1 = no follow-ups
+    max_rounds: int = 2             # rounds of research; 1 = no follow-ups
     # Budgets for the whole run; 0 = off.  Approximate: a call's cost is only
     # known afterwards, and the report is written even if research overshot.
     max_tokens: int = 300_000
@@ -109,8 +109,9 @@ class Finding:
 class DeepResult:
     report: str                     # "" only when stop_reason is "failed"
     # Why it stopped researching:
-    # complete (no gaps left) | max_rounds | budget | llm_error (the gap
-    # check failed) | failed (no report)
+    # complete (no gaps left) | nothing_new (the last round found no new
+    # passage) | max_rounds | budget | llm_error (the gap check failed) |
+    # failed (no report)
     stop_reason: str
     citations: list[Citation]       # what [N] in the report refers to
     findings: list[Finding]         # answers here use the report's numbers
@@ -364,19 +365,27 @@ def _gap_messages(question: str, findings: list[Finding], n: int) -> list[dict]:
         {"role": "system", "content": (
             "You check research before the report is written.  Compare the findings with "
             "the user's question and look for:\n"
-            "- parts of the question that nothing answers yet\n"
-            "- findings that contradict each other\n"
-            "- an important claim that rests on one weak source\n\n"
+            "- parts of the user's question that nothing answers yet\n"
+            "- findings that contradict each other on something the user asked\n\n"
             f"For each, write one follow-up question, at most {n}, most important first.  "
             "Every follow-up must make sense on its own and differ from the questions "
-            "already asked.  Don't ask for detail the user didn't ask for, and don't ask "
-            "again for something that was searched for and is simply not there.  If the "
-            f"findings answer the question, reply with an empty list.  {_UNTRUSTED}\n\n"
+            "already asked.  Ask only for what the report can't answer the user's question "
+            "without.  These are not gaps:\n"
+            "- detail or background the user didn't ask for\n"
+            "- something a researcher searched for and didn't find: the report will say so\n"
+            "- a second source for a statement that no other source contradicts\n"
+            "- a contradiction where the findings already give both sides\n\n"
+            "Most of the time one round is enough.  If the findings answer the question, "
+            f"reply with an empty list.  {_UNTRUSTED}\n\n"
             "Reply with exactly one JSON object and nothing else:\n"
             '{"questions": [{"question": "...", "why": "<the gap or contradiction>"}]}'
         )},
         {"role": "user", "content": f"QUESTION:\n{question}\n\nFINDINGS:\n{_describe(merged, citations)}"},
     ]
+
+
+def _passages(findings: list[Finding]) -> set[tuple[str, str]]:
+    return {(c.source, c.text) for f in findings for c in f.evidence()}
 
 
 def _report_messages(question: str, findings: list[Finding], citations: list[Citation]) -> list[dict]:
@@ -579,6 +588,7 @@ async def run_deep_research(
 
     stop_reason = "max_rounds"
     for round_ in range(1, limits.max_rounds + 1):
+        before = _passages(findings)
         n, each = budget.share(len(asks))
         logger.info("deep research round %d: %d of %d questions, %d tokens used",
                     round_, n, len(asks), budget.used.total_tokens)
@@ -591,6 +601,11 @@ async def run_deep_research(
                             + "; ".join(a.question for a in asks[n:]))
             break
         if round_ == limits.max_rounds or not any(f.answer or f.citations for f in findings):
+            break
+        if round_ > 1 and _passages(findings) <= before:
+            # The follow-ups only led back to what was known.  Decided here,
+            # because an LLM asked for gaps nearly always finds one more.
+            stop_reason = "nothing_new"
             break
         asks = await _ask_for_questions(
             budget, _gap_messages(question, findings, limits.max_questions),
