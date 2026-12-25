@@ -110,6 +110,14 @@ ollama pull llama3                                         # only if LLM_PROVIDE
 
 CI lives in `.github/workflows/` (one workflow per component, plus CodeQL,
 secret scan, vuln scan, dependency review).
+Every workflow runs for both `dev` and `main`; a new one should too.
+
+### Branches
+
+Branch from `dev` and open pull requests against `dev`. `main` holds only
+features Nazim has tested: `dev` is merged into `main` when Nazim asks for it,
+never as part of a feature. `main` is still GitHub's default branch, so set the
+base to `dev` explicitly when opening a pull request.
 
 ## Architecture
 
@@ -190,7 +198,11 @@ Budgets are checked after each call, and the final step is forced early when
 one more call of the same size would cross the budget. `/research` is
 stateless: it reads no history and saves nothing. Tools are passed into
 `run_agent`, so the eval harness runs the same loop on its own throwaway
-project (`mode = "agent"` in an eval config).
+project (`mode = "agent"` in an eval config). `POST /research/stream` runs
+the same loop with `run_agent`'s `on_event` hook and streams `step_start` /
+`action` / `step_done` events as NDJSON, then a `done` event with the full
+response. The dashboard's Research toggle uses it to show the agent's steps
+live (`AgentTrace` in `App.jsx`); research turns are not saved to history.
 
 ### Deep research: `POST /research/deep` (`deep_research.py`)
 

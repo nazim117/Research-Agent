@@ -2,9 +2,9 @@ name: Vulnerability Scan
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "dev" ]
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "dev" ]
   schedule:
     # Weekly on Mondays at 14:30 UTC — offset from CodeQL cron (Fridays 14:20) to
     # spread GitHub Actions queue load.

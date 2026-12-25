@@ -159,15 +159,13 @@ async def test_a_plan_is_corrected_once_and_may_be_plain_strings():
 
 
 async def test_one_broken_researcher_does_not_lose_the_others():
-    def results(q):
-        if "Pebble?" in q:
-            raise RuntimeError("embeddings are down")
-        return [Source("doc.md", 0, f"passage about {q}")]
+    def research(question, step):
+        return RuntimeError("unexpected reply") if "Pebble" in question else None
 
-    r = await run_deep_research(QUESTION, [search_tool(results)], fake_llm())
+    r = await run_deep_research(QUESTION, [search_tool()], fake_llm(research=research))
     assert r.report == "Both exist [1]."
-    assert r.findings[1].error == "embeddings are down"
-    assert any("embeddings are down" in w for w in r.warnings)
+    assert r.findings[1].error == "unexpected reply"
+    assert any("unexpected reply" in w for w in r.warnings)
 
 
 async def test_passages_of_a_researcher_that_was_cut_short_are_kept():

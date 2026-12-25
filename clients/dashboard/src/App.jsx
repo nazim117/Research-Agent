@@ -4,7 +4,7 @@ import { CitedMarkdown, CitationList, PassageDialog } from './Citations.jsx';
 import {
   IconX, IconSettings, IconRefresh, IconUpload, IconLoader,
   IconSearch, IconBook, IconBot, IconClipboard, IconSun, IconCheck, IconAlert,
-  IconTrash, IconChevronLeft, IconChevronRight,
+  IconTrash, IconChevronLeft, IconChevronRight, IconGlobe, IconSparkles,
 } from './icons.jsx';
 import SetupWizard, { STATUS_KEY as WIZARD_STATUS_KEY } from './wizard/SetupWizard.jsx';
 import SettingsPage from './settings/SettingsPage.jsx';
@@ -429,11 +429,114 @@ function LeftPane({ projectId, sourcesKey, onSourcesChange, setToast }) {
 
 const CHAT_SESSION_ID = 'default';
 
+// ─── Research agent trace ──────────────────────────────────────────────────
+//
+// Shows what the /research agent is doing, step by step, the way Claude Code
+// shows its thinking and tool calls: each step's thought, the tool it called
+// with its query, and (on click) what the tool returned.  Expanded while the
+// agent works; folds into a one-line summary once the answer is in.
+
+const TOOL_ICONS = { search_documents: IconSearch, web_search: IconGlobe };
+
+// Fold one streamed event into a message's steps array.
+function applyAgentEvent(steps, event) {
+  if (event.type === 'step_start') {
+    return [...steps, { step: event.step, status: 'thinking', final: event.final }];
+  }
+  return steps.map(s => {
+    if (event.type === 'action' && s.step === event.step) {
+      return { ...s, thought: event.thought, tool: event.tool, args: event.args,
+               status: event.tool ? 'running' : 'answering' };
+    }
+    if (event.type === 'step_done' && s.step === event.step.step) {
+      return { ...s, ...event.step, status: event.step.error ? 'error' : 'done' };
+    }
+    return s;
+  });
+}
+
+const STOP_LABELS = {
+  max_steps: 'hit the step limit',
+  budget: 'hit the token budget',
+  llm_error: 'the model call failed',
+};
+
+function AgentTrace({ steps, running, stats }) {
+  const [open, setOpen] = useState(null);       // null = follow `running`
+  const expanded = open ?? running;
+  const searches = steps.filter(s => s.tool && s.status !== 'error').length;
+
+  let summary;
+  if (running) {
+    summary = `Researching… step ${steps.length}`;
+  } else {
+    summary = `Researched in ${steps.length} step${steps.length === 1 ? '' : 's'}`
+      + ` · ${searches} search${searches === 1 ? '' : 'es'}`;
+    if (stats?.total_tokens) summary += ` · ${stats.total_tokens.toLocaleString()} tokens`;
+    if (stats?.cost_usd != null) summary += ` · $${stats.cost_usd.toFixed(4)}`;
+  }
+  const stopLabel = !running && stats && STOP_LABELS[stats.stop_reason];
+
+  return (
+    <div className="agent-trace" data-testid="agent-trace">
+      <button
+        type="button"
+        className="agent-trace-summary"
+        onClick={() => setOpen(!expanded)}
+        aria-expanded={expanded}
+        data-testid="agent-trace-summary"
+      >
+        {running ? <IconLoader className="spin" /> : <IconSparkles />}
+        <span>{summary}</span>
+        {stopLabel && <span className="agent-trace-stop">· stopped: {stopLabel}</span>}
+        {expanded ? <IconChevronLeft className="agent-trace-chevron open" /> : <IconChevronRight className="agent-trace-chevron" />}
+      </button>
+      {expanded && (
+        <ol className="agent-steps">
+          {steps.map(s => <AgentStepRow key={s.step} step={s} />)}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+function AgentStepRow({ step }) {
+  const ToolIcon = TOOL_ICONS[step.tool] ?? IconSearch;
+  const working = step.status === 'thinking' || step.status === 'running' || step.status === 'answering';
+  return (
+    <li className={`agent-step ${step.status}`} data-testid="agent-step">
+      <span className="agent-step-marker" aria-hidden="true" />
+      <div className="agent-step-body">
+        {step.thought
+          ? <div className="agent-thought" data-testid="agent-thought">{step.thought}</div>
+          : step.status === 'thinking' && <div className="agent-thought muted">{step.final ? 'Writing the answer…' : 'Thinking…'}</div>}
+        {step.tool && (
+          <div className="agent-tool" data-testid="agent-tool">
+            <ToolIcon />
+            <code>{step.tool}</code>
+            {step.args?.query && <span className="agent-tool-arg">“{step.args.query}”</span>}
+            {working && <IconLoader className="spin" />}
+          </div>
+        )}
+        {!step.tool && step.status === 'answering' && <div className="agent-thought muted">Writing the answer…</div>}
+        {step.observation && (
+          <details className="agent-observation">
+            <summary>Result</summary>
+            <pre>{step.observation}</pre>
+          </details>
+        )}
+        {step.error && <div className="agent-step-error">{step.error}</div>}
+      </div>
+    </li>
+  );
+}
+
 function ChatPane({ projectId }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [webSearchEnabled, setWebSearchEnabled] = useState(false);
+  const [researchEnabled, setResearchEnabled] = useState(false);
   const [openCitation, setOpenCitation] = useState(null);
   const bottomRef = useRef(null);
 
@@ -456,11 +559,40 @@ function ChatPane({ projectId }) {
     setInput('');
     setBusy(true);
     setMessages(prev => [...prev, { role: 'user', content: text }]);
+    if (researchEnabled) {
+      await research(text);
+      return;
+    }
     try {
       const res = await api.chat(projectId, CHAT_SESSION_ID, text, webSearchEnabled);
       setMessages(prev => [...prev, { role: 'assistant', content: res.reply, citations: res.citations ?? [] }]);
     } catch (err) {
       setMessages(prev => [...prev, { role: 'assistant', content: `⚠ Error: ${err.message}` }]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Research mode: an assistant message that fills in as the agent streams
+  // its steps, then gets the answer.  Research turns are not saved to the
+  // conversation history (the /research endpoint is stateless), so they are
+  // gone after a reload.
+  async function research(text) {
+    const id = Date.now();
+    const update = fn => setMessages(prev => prev.map(m => (m.id === id ? fn(m) : m)));
+    setMessages(prev => [...prev, { id, role: 'assistant', content: '', steps: [], running: true }]);
+    try {
+      const done = await api.researchStream(projectId, text, webSearchEnabled,
+        event => update(m => ({ ...m, steps: applyAgentEvent(m.steps, event) })));
+      update(m => ({
+        ...m,
+        running: false,
+        content: done.answer || 'I stopped before finding an answer.',
+        citations: done.citations ?? [],
+        stats: { total_tokens: done.total_tokens, cost_usd: done.cost_usd, stop_reason: done.stop_reason },
+      }));
+    } catch (err) {
+      update(m => ({ ...m, running: false, content: `⚠ Error: ${err.message}` }));
     } finally {
       setBusy(false);
     }
@@ -493,9 +625,12 @@ function ChatPane({ projectId }) {
         {messages.map((m, i) => (
           <div key={i} className={`message ${m.role === 'user' ? 'user' : ''}`}>
             <div className={`bubble ${m.role === 'user' ? 'user' : 'ai'}`} data-testid={m.role === 'user' ? 'chat-message-user' : 'chat-message'}>
-              <div className="prose">
-                <CitedMarkdown text={m.content} citations={m.citations} onOpen={setOpenCitation} />
-              </div>
+              {m.steps && <AgentTrace steps={m.steps} running={m.running} stats={m.stats} />}
+              {m.content && (
+                <div className="prose">
+                  <CitedMarkdown text={m.content} citations={m.citations} onOpen={setOpenCitation} />
+                </div>
+              )}
               {m.citations?.length > 0 && (
                 <CitationList citations={m.citations} onOpen={setOpenCitation} />
               )}
@@ -503,7 +638,7 @@ function ChatPane({ projectId }) {
           </div>
         ))}
 
-        {busy && (
+        {busy && !messages.at(-1)?.running && (
           <div className="message">
             <div className="typing-indicator">
               <div className="dot" />
@@ -524,7 +659,19 @@ function ChatPane({ projectId }) {
           title={webSearchEnabled ? 'Web search is on for the next message' : 'Turn on web search for the next message'}
           data-testid="chat-web-search-toggle"
         >
-          🌐 Web search
+          <IconGlobe /> Web search
+        </button>
+        <button
+          type="button"
+          className={`btn btn-sm web-search-toggle ${researchEnabled ? 'btn-primary' : 'btn-secondary'}`}
+          onClick={() => setResearchEnabled(v => !v)}
+          aria-pressed={researchEnabled}
+          title={researchEnabled
+            ? 'Research mode: an agent searches step by step before it answers'
+            : 'Turn on research mode: an agent searches step by step before it answers'}
+          data-testid="chat-research-toggle"
+        >
+          <IconSparkles /> Research
         </button>
         <textarea
           className="chat-textarea"

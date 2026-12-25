@@ -2,11 +2,11 @@ name: CI - Chat Agent
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "dev" ]
     paths:
       - 'services/chat-agent/**'
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "dev" ]
     paths:
       - 'services/chat-agent/**'
 

@@ -477,8 +477,9 @@ async def _research(
     try:
         run = await agent.run_agent(_researcher_question(ask, question), tools, budget.call, limits)
     except Exception as exc:
-        # One failed researcher (say, the embeddings service hiccuped) must
-        # not throw away what the others found and what it cost.
+        # run_agent handles tool and provider failures itself.  Whatever else
+        # goes wrong with one researcher must not throw away what the others
+        # found and what that cost.
         logger.exception("deep research: researcher failed on %r", ask.question)
         finding.error = str(exc.detail if isinstance(exc, HTTPException) else exc) or type(exc).__name__
         return finding
