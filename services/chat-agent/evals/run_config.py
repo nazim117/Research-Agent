@@ -51,12 +51,15 @@ class RunConfig:
     judge: bool = False                 # faithfulness; requires generate
 
     # How answers are produced.  "rag": production's /chat prompt with the
-    # top_k chunks for the question, one LLM call.  "agent": the /research
-    # loop (agent.py), which searches with queries of its own, top_k chunks
-    # per search, until it answers or hits a limit.  "deep": the
+    # top_k chunks for the question, one LLM call.  "chat": all of /chat: the
+    # same, and then the model may search again, agent_max_steps LLM calls at
+    # most.  "agent": the /research loop (agent.py), which searches with
+    # queries of its own, top_k chunks per search, until it answers or hits a
+    # limit.  "deep": the
     # /research/deep pipeline (deep_research.py); the agent_* limits then
-    # apply to each of its researchers.  Both always generate.  Web search is never offered in evals: results change from
-    # day to day and the judge only sees the documents.
+    # apply to each of its researchers.  All but "rag" always generate.
+    # Web search is never offered in evals: results change from day to day and
+    # the judge only sees the documents.
     mode: str = "rag"
     agent_max_steps: int = 12
     agent_max_tokens: int = 120_000     # token budget per question; 0 = off
@@ -114,8 +117,8 @@ def load_config(path: str | Path) -> RunConfig:
     return cfg
 
 
-MODES = {"rag", "agent", "deep"}
-AGENT_MODES = {"agent", "deep"}    # the model drives the searches
+MODES = {"rag", "chat", "agent", "deep"}
+AGENT_MODES = {"chat", "agent", "deep"}    # the model drives the searches
 
 
 # ─── Registries ───────────────────────────────────────────────────────────────

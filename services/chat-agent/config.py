@@ -62,6 +62,11 @@ class Settings(BaseSettings):
     llm_input_price_per_million: float = 0.0
     llm_output_price_per_million: float = 0.0
 
+    # /chat uses the same loop on the project's documents only.  A question the
+    # first search answers takes one LLM call; this is the most it may take.
+    # The token and dollar budgets below apply to it too.
+    chat_max_steps: int = 4
+
     # /research agent limits (see agent.py).  research_max_steps caps the LLM
     # calls per question; research_max_tokens is a token budget across all of
     # them (0 = off); research_max_cost_usd is a dollar budget, applied only

@@ -73,6 +73,18 @@ cost) is the sum over all its steps. The recall@k and MRR rows still score
 one search with the question's own words, so they are the same in both
 modes.
 
+## Chat: one call vs a loop
+
+`configs/chat.toml` sets `mode = "chat"`: the whole `/chat` turn, which starts
+from the chunks the question finds and may then search again, four LLM calls at
+most. `baseline.toml` has the same rules and chunks but one call. `cited_recall`
+and `behavior_pass_rate` (does it say so when nothing is found?) should go up;
+`mean_steps` and `tokens_answer` say what that costs.
+
+```bash
+python -m evals run evals/configs/baseline.toml evals/configs/chat.toml --judge --questions
+```
+
 ## Deep research vs the agent
 
 `mode = "deep"` answers with `/research/deep` (`deep_research.py`): plan,

@@ -20,25 +20,30 @@ export const deleteProject = (id) => request('DELETE', `/projects/${id}`);
 // Rename hits the real PATCH /projects/{id} endpoint — not a stub.
 export const renameProject = (id, name) => patchProject(id, { name });
 
-export const chat = (projectId, sessionId, message) =>
-  request('POST', '/chat', { project_id: projectId, session_id: sessionId, message });
+// Normal chat (POST /chat/stream): answers from the project's documents and the
+// conversation, and saves the turn. Its events are those of researchStream; step
+// 0 is the first search of the documents. "done" carries reply and citations.
+export const chatStream = (projectId, sessionId, message, onEvent, signal) =>
+  agentStream('/chat/stream', { project_id: projectId, session_id: sessionId, message }, onEvent, signal);
 
-// The research agent (POST /research/stream). Reads newline-delimited JSON
-// events as they arrive and hands each one to onEvent, so the UI can show
-// the agent's steps live: step_start, action (its thought and tool call),
+// The research agent (POST /research/stream). Research always includes the web:
+// there is no separate web search button. Nothing is saved.
+export const researchStream = (projectId, message, onEvent, signal) =>
+  agentStream('/research/stream', { project_id: projectId, message, web_search: true }, onEvent, signal);
+
+// Reads newline-delimited JSON events as they arrive and hands each one to
+// onEvent, so the UI can show the agent's steps live: step_start, action (its thought and tool call),
 // step_done, and for a question it splits up: parts, part_done and the steps
 // of each part. Aborting `signal` closes the connection, which makes the
-// server stop the run. Resolves with the final "done" event, which carries the answer,
-// citations and token usage; rejects on an "error" event. Like pullModel
+// server stop the run. Resolves with the final "done" event, which carries the
+// answer, citations and token usage; rejects on an "error" event. Like pullModel
 // below, a line can be split across network chunks, so a partial last line
 // is carried over to the next read.
-//
-// Research always includes the web: there is no separate web search button.
-export async function researchStream(projectId, message, onEvent, signal) {
-  const res = await fetch(BASE + '/research/stream', {
+async function agentStream(path, payload, onEvent, signal) {
+  const res = await fetch(BASE + path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ project_id: projectId, message, web_search: true }),
+    body: JSON.stringify(payload),
     signal,
   });
   if (!res.ok) {
@@ -65,7 +70,7 @@ export async function researchStream(projectId, message, onEvent, signal) {
       else onEvent?.(event);
     }
   }
-  if (!done) throw new Error('The research stream ended before an answer arrived.');
+  if (!done) throw new Error('The stream ended before an answer arrived.');
   return done;
 }
 

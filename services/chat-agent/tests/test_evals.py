@@ -318,10 +318,10 @@ async def test_run_eval_with_generation_and_judge(fake_embed):
     assert rec["questions"][2]["behavior"]["passed"] is True
     assert "behavior" not in rec["questions"][0], "'answer' questions need no behavior judge"
     # The answer prompt is production's build_prompt with exactly top_k chunks
-    # and no history: one knowledge system message, then the question.
+    # and no history: the rules, one knowledge message, the question.
     answer_prompt = calls[0]
-    assert [m["role"] for m in answer_prompt] == ["system", "user"]
-    assert answer_prompt[0]["content"].count("source: ") == 1
+    assert [m["role"] for m in answer_prompt] == ["system", "system", "user"]
+    assert answer_prompt[1]["content"].count("source: ") == 1
 
 
 async def test_saved_run_round_trips_into_compare(fake_embed, tmp_path):
@@ -440,6 +440,23 @@ async def test_run_eval_agent_mode(fake_embed):
     assert s["agent_recall"] == 1.0 and s["answer_errors"] == 1
     assert s["cost_answer_usd"] == pytest.approx((330 + 330 + 330) / 1e6)
     assert "stop_reasons" in compare([rec])
+
+
+async def test_run_eval_chat_mode(fake_embed):
+    prompts = []
+
+    async def llm(messages):
+        prompts.append(messages)
+        reply = "In the notes [1]." if len(messages) > 3 else '{"tool": "search_documents", "args": {"query": "cats"}}'
+        return LLMResult(reply, TokenUsage(100, 10, 110))
+
+    cfg = load_config(EVALS_DIR / "configs" / "chat.toml")
+    cfg.chunk_size, cfg.chunk_overlap, cfg.top_k, cfg.recall_ks = 60, 10, 1, [1]
+    rec = await run_eval(cfg, RunnerDeps(vstore=FakeVectorStore(), llm=llm), dataset=TINY)
+    q1 = rec["questions"][0]
+    assert "PROJECT KNOWLEDGE" in prompts[0][1]["content"], "it starts from what the question finds"
+    assert q1["answer"] == "In the notes [1]." and q1["cited_recall"] == 1.0
+    assert [s["tool"] for s in q1["agent_steps"]] == ["search_documents", None]
 
 
 # ─── deep mode ────────────────────────────────────────────────────────────────

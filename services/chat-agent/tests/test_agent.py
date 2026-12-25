@@ -461,3 +461,54 @@ async def test_one_failed_search_between_good_ones_is_no_block():
         with pytest.raises(ToolError, match="busy"):
             await tool.run({"query": "a"})
         assert await tool.run({"query": "a"}) == []
+
+
+async def test_an_exact_repeat_is_refused_but_a_failed_call_may_be_retried():
+    log = []
+
+    def results(query):
+        if query == "flaky" and len(log) == 1:
+            raise ToolError("busy")
+        return [Source("plan.md", 0, f"text about {query}")]
+
+    llm = scripted(tool_call("flaky"), tool_call("flaky"), tool_call(" FLAKY "), tool_call("other"), answer("x [1]"))
+    r = await run_agent(QUESTION, [search(results=results, log=log)], llm)
+    assert [a["query"] for a in log] == ["flaky", "flaky", "other"]
+    assert "repeated" in r.steps[2].error and "different words" in llm.calls[3][-1]["content"]
+
+
+async def test_an_answer_in_our_format_inside_the_answer_is_unwrapped():
+    r = await run_agent(QUESTION, [search()], scripted({"answer": {"thought": "t", "answer": "March."}}))
+    assert r.answer == "March."
+
+
+def test_only_an_agent_that_can_open_pages_is_told_to_open_the_release_page():
+    page = Tool("read_page", "read_page", None)
+    assert "official page" in agent.system_prompt([search(), page], 5)
+    assert "official page" not in agent.system_prompt([search()], 5)
+
+
+async def test_chat_stream_sends_steps_then_the_reply():
+    from httpx import ASGITransport, AsyncClient
+
+    import main
+
+    with (
+        patch("main._require_project", new_callable=AsyncMock),
+        patch("main.embed", new_callable=AsyncMock, return_value=[0.0]),
+        patch("main.store", new_callable=AsyncMock) as store,
+        patch("main.vstore", new_callable=AsyncMock) as vstore,
+        patch("main.rag.retrieve", new_callable=AsyncMock, return_value=[Chunk(0.9, "plan.md", 0, "In March.")]),
+        patch("main.document_state_store.get_disabled_sources", new_callable=AsyncMock, return_value=set()),
+        patch("main.chat_with_usage", side_effect=scripted(answer("March [1]."))),
+    ):
+        store.history.return_value = []
+        vstore.search.return_value = []
+        async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://test") as client:
+            resp = await client.post("/chat/stream", json={"project_id": "p1", "session_id": "s", "message": QUESTION})
+
+    events = [json.loads(line) for line in resp.text.splitlines()]
+    assert [e["type"] for e in events] == ["step_start", "action", "step_done"] * 2 + ["done"]
+    assert events[-1]["reply"] == "March [1]." and events[-1]["total_tokens"] == 120
+    assert events[-1]["citations"][0]["source"] == "plan.md"
+    assert store.append.await_count == 2
