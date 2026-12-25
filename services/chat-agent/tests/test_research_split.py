@@ -185,6 +185,7 @@ async def test_closing_the_stream_stops_every_researcher():
         except asyncio.CancelledError:
             cancelled.append(question)
             raise
+        raise AssertionError("the researcher was not stopped")
 
     with (
         patch("main._require_project", new_callable=AsyncMock),
