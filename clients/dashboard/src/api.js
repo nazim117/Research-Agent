@@ -204,12 +204,6 @@ export const startNotionConnection = () => request('POST', '/connections/notion/
 
 export const disconnectNotion = () => request('DELETE', '/connections/notion');
 
-// Whether one project may use Notion: {enabled, state}.
-export const getProjectNotion = (projectId) => request('GET', `/projects/${projectId}/connections/notion`);
-
-export const setProjectNotion = (projectId, enabled) =>
-  request('PATCH', `/projects/${projectId}/connections/notion`, { enabled });
-
 // Lightweight reachability checks, both derived from the real aggregate
 // health check rather than their own endpoints.
 export async function testOllamaConnection() {

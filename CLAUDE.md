@@ -245,8 +245,8 @@ with the official SDK (`mcp`): OAuth through `OAuthApp`, tokens in
 (`mcp.notion.com`): `search_notion` and `read_notion_page`. Rules in code:
 `Connection.call` runs only the read tools in `notion.READ_TOOLS` (the token
 itself could also write), a page can be read only after a search, a page that
-was read, or the user mentioned it, and Notion is off in every project until
-the user turns it on there (`ProjectConnections`, table `project_connections`).
+was read, or the user mentioned it. Connected means used: there is no switch
+per project (Nazim's decision), so Notion is the one source shared by all projects.
 The model may not say that something can't be found before it searched Notion:
 `Tool.must_search`, checked in `run_agent`. `/chat` gets two extra steps for it.
 `main._connected_tools` adds the tools to `/chat` and `/research`;

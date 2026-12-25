@@ -36,10 +36,13 @@ if _SERVICE_DIR not in sys.path:
 
 @pytest.fixture(autouse=True)
 def _no_connections(monkeypatch):
-    """Most tests call routes without the app's startup, so without its tables.
-    Notion is off in every project unless a test replaces this."""
+    """Most tests call routes without the app's startup, and must not
+    see a real sign-in.  Notion is not connected unless a test replaces this."""
     if main := sys.modules.get("main"):
-        monkeypatch.setattr(main.project_connections, "enabled", AsyncMock(return_value=False))
+        from connections import ConnectionStatus
+        monkeypatch.setattr(
+            main.notion_connection, "status", AsyncMock(return_value=ConnectionStatus("not_connected")),
+        )
 
 
 # ─── Reachability helpers ─────────────────────────────────────────────────────

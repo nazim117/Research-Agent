@@ -1,5 +1,5 @@
 # Notion as a source: signing in, the read-only rule, the agent's two tools and
-# the switch per project.  Runs against a real MCP server (notion_stand_in.py).
+# the routes.  Runs against a real MCP server (notion_stand_in.py).
 
 import json
 from unittest.mock import AsyncMock, patch
@@ -16,7 +16,6 @@ from connections import (
     Connection,
     ConnectionFailed,
     NotConnected,
-    ProjectConnections,
     token_store,
 )
 from llm import LLMResult, TokenUsage
@@ -179,33 +178,12 @@ async def test_a_result_that_is_no_web_address_is_dropped():
     assert await tools_of(connection)["search_notion"]({"query": "t"}) == []
 
 
-# ─── The switch per project, and the routes ───────────────────────────────────
-
-@pytest_asyncio.fixture
-async def switches(tmp_path):
-    store = ProjectConnections(str(tmp_path / "chat.db"))
-    await store.init()
-    return store
-
-
-async def test_notion_is_off_until_turned_on_for_that_project(switches):
-    assert not await switches.enabled("p1", "notion")
-    await switches.set_enabled("p1", "notion", True)
-    await switches.set_enabled("p1", "notion", True)
-    assert await switches.enabled("p1", "notion")
-    assert not await switches.enabled("p2", "notion")
-    await switches.set_enabled("p2", "notion", True)
-    await switches.delete_by_project("p1")
-    assert not await switches.enabled("p1", "notion") and await switches.enabled("p2", "notion")
-    await switches.delete_by_connection("notion")
-    assert not await switches.enabled("p2", "notion")
-
+# ─── The routes ───────────────────────────────────────────────────────────────
 
 @pytest.fixture
-def client(connection, switches):
+def client(connection):
     with (
         patch.object(main, "notion_connection", connection),
-        patch.object(main, "project_connections", switches),
         patch.object(main, "_require_project", AsyncMock()),
     ):
         # The address the callback has; the cookie must reach it.
@@ -225,11 +203,9 @@ def test_connect_from_the_dashboard(client):
     assert page.status_code == 200 and "Notion is connected" in page.text
     assert client.get("/connections/notion").json() == {"state": "connected", "workspace": "Ana's Notion"}
 
-    client.patch("/projects/p1/connections/notion", json={"enabled": True})
-    assert client.get("/projects/p1/connections/notion").json() == {"enabled": True, "state": "connected"}
     disconnected = client.delete("/connections/notion")
     assert disconnected.status_code == 200
-    assert client.get("/projects/p1/connections/notion").json() == {"enabled": False, "state": "not_connected"}
+    assert client.get("/connections/notion").json() == {"state": "not_connected", "workspace": None}
 
 
 def test_saying_no_in_notion(client):
@@ -246,26 +222,25 @@ def test_a_callback_does_not_show_text_from_the_url(client):
 
 @pytest.mark.parametrize("method, path", [
     ("GET", "/connections/notion"), ("POST", "/connections/notion/connect"),
-    ("DELETE", "/connections/notion"), ("PATCH", "/projects/p1/connections/notion"),
+    ("DELETE", "/connections/notion"),
 ])
 def test_other_sites_can_not_change_the_connection(client, method, path):
-    r = client.request(method, path, headers={"Origin": "https://evil.example"}, json={"enabled": True})
+    r = client.request(method, path, headers={"Origin": "https://evil.example"})
     assert r.status_code == 403
 
 
-async def test_chat_and_research_offer_notion_only_where_it_is_on(connected, switches):
-    await switches.set_enabled("p1", "notion", True)
-    with patch.object(main, "notion_connection", connected), patch.object(main, "project_connections", switches):
-        assert [t.name for t in await main._connected_tools("p1", "")] == ["search_notion", "read_notion_page"]
-        assert await main._connected_tools("p2", "") == []
+async def test_notion_is_used_as_soon_as_it_is_connected(connected):
+    with patch.object(main, "notion_connection", connected):
+        assert [t.name for t in await main._connected_tools("")] == ["search_notion", "read_notion_page"]
+        await connected.disconnect()
+        assert await main._connected_tools("") == []
 
 
 def says(**action):
     return LLMResult(json.dumps(action), TokenUsage(10, 5, 15))
 
 
-async def test_a_chat_answer_from_notion(connected, switches, server):
-    await switches.set_enabled("p1", "notion", True)
+async def test_a_chat_answer_from_notion(connected, server):
     llm = AsyncMock(side_effect=[
         says(tool="search_notion", args={"query": "launch plan"}),
         says(tool="read_notion_page", args={"page": PLAN_URL}),
@@ -274,7 +249,6 @@ async def test_a_chat_answer_from_notion(connected, switches, server):
     store = AsyncMock(**{"history.return_value": []})
     with (
         patch.object(main, "notion_connection", connected),
-        patch.object(main, "project_connections", switches),
         patch.object(main, "_require_project", AsyncMock()),
         patch.object(main, "store", store),
         patch.object(main, "embed", AsyncMock(return_value=[0.0])),

@@ -9,8 +9,9 @@
 # Rules that live here, in code, whatever a model says:
 #   - Connection.call runs only the tools in `tools`, a fixed list of ones that
 #     read.  The token itself may also allow writing, so this list is the lock.
-#   - A project uses a connection only after the user turned it on for that
-#     project (ProjectConnections), so an account never leaks into every project.
+#
+# A connection belongs to the app, not to a project: once connected, every
+# project uses it.  That is the one exception to project isolation.
 
 from __future__ import annotations
 
@@ -20,7 +21,6 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
-import aiosqlite
 import httpx2
 from mcp import Client, MCPError
 from mcp.client.oauth import (
@@ -159,53 +159,3 @@ def token_store(sqlite_path: str) -> FileOAuthStore:
     """Tokens live in a file of their own next to the database, readable by
     this user only.  They are never sent to the dashboard."""
     return FileOAuthStore(Path(sqlite_path).resolve().parent / "connections", encryption_key=None)
-
-
-class ProjectConnections:
-    """Which connections each project may use.  No row means no."""
-
-    def __init__(self, db_path: str) -> None:
-        self.db_path = db_path
-
-    async def init(self) -> None:
-        """Create the table if it does not exist. Idempotent."""
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS project_connections (
-                    project_id TEXT NOT NULL,
-                    name       TEXT NOT NULL,
-                    PRIMARY KEY (project_id, name)
-                )
-                """
-            )
-            await db.commit()
-
-    async def enabled(self, project_id: str, name: str) -> bool:
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(
-                "SELECT 1 FROM project_connections WHERE project_id = ? AND name = ?", (project_id, name),
-            )
-            return await cursor.fetchone() is not None
-
-    async def set_enabled(self, project_id: str, name: str, enabled: bool) -> None:
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute(
-                "INSERT OR IGNORE INTO project_connections (project_id, name) VALUES (?, ?)" if enabled
-                else "DELETE FROM project_connections WHERE project_id = ? AND name = ?",
-                (project_id, name),
-            )
-            await db.commit()
-
-    async def delete_by_connection(self, name: str) -> None:
-        """Turn it off everywhere (called on disconnect): the next account that
-        is connected may be another one."""
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute("DELETE FROM project_connections WHERE name = ?", (name,))
-            await db.commit()
-
-    async def delete_by_project(self, project_id: str) -> None:
-        """Remove all rows of a project (called on project delete)."""
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute("DELETE FROM project_connections WHERE project_id = ?", (project_id,))
-            await db.commit()

@@ -80,7 +80,7 @@ export default function SettingsPage({ onClose, projects, activeId, onSelectProj
             {activeTab === 'llm-models' && <LlmModelsTab />}
             {activeTab === 'embeddings' && <EmbeddingsTab />}
             {activeTab === 'web-search' && <WebSearchTab />}
-            {activeTab === 'notion' && <NotionTab project={projects.find(p => p.id === activeId)} />}
+            {activeTab === 'notion' && <NotionTab />}
             {activeTab === 'advanced' && <AdvancedTab onDirtyChange={setHasUnsavedChanges} setToast={setToast} />}
             {activeTab === 'marketplace' && <MarketplaceTab />}
           </div>

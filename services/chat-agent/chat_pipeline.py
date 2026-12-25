@@ -59,9 +59,9 @@ class ChatDeps:
     memory_collection: str                       # Qdrant collection for conversation vectors
     memory_k: int                                # how many memory hits to fetch
     memory_threshold: float | None               # min score for a memory hit
-    # The tools of the outside sources this project uses, such as Notion:
-    # connected_tools(project_id, what the user typed).
-    connected_tools: Callable[[str, str], Awaitable[list[agent.Tool]]] | None = None
+    # The tools of the outside sources that are connected, such as Notion:
+    # connected_tools(what the user typed).
+    connected_tools: Callable[[str], Awaitable[list[agent.Tool]]] | None = None
 
 
 # ─── Step 1: retrieve ─────────────────────────────────────────────────────────
@@ -97,9 +97,9 @@ async def retrieve_documents(deps: ChatDeps, project_id: str, query: str) -> lis
     return doc_chunks
 
 
-async def connected_tools(deps: ChatDeps, project_id: str, question: str) -> list[agent.Tool]:
+async def connected_tools(deps: ChatDeps, question: str) -> list[agent.Tool]:
     """What to add to production_tools() for the outside sources, if any."""
-    return await deps.connected_tools(project_id, question) if deps.connected_tools else []
+    return await deps.connected_tools(question) if deps.connected_tools else []
 
 
 def production_tools(
@@ -565,7 +565,7 @@ async def run_chat(
 
     await emit(_first_search_events(message))
     ctx = await retrieve(deps, project_id, session_id, message, web_search)
-    connected = await connected_tools(deps, project_id, message)
+    connected = await connected_tools(deps, message)
     tools = [*production_tools(deps, project_id, web=False), *connected]
     if connected:
         # An outside source takes steps of its own: search it, then read a page.

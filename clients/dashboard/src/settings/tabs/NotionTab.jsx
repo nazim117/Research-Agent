@@ -8,43 +8,7 @@ const STATUS = {
   expired: 'Notion no longer accepts the connection. Connect it again.',
 };
 
-// The switch from the Sources panel, for the project that is open: connecting
-// alone turns Notion on nowhere.
-function ProjectSwitch({ project }) {
-  const [enabled, setEnabled] = useState(null); // null = not loaded
-  const [error, setError] = useState(null);
-
-  useEffect(() => {
-    let current = true;
-    api.getProjectNotion(project.id)
-      .then((n) => { if (current) setEnabled(n.enabled); })
-      .catch((err) => { if (current) setError(`Failed to load: ${err.message}`); });
-    return () => { current = false; };
-  }, [project.id]);
-
-  async function handleChange(e) {
-    const on = e.target.checked;
-    setError(null);
-    try {
-      await api.setProjectNotion(project.id, on);
-      setEnabled(on);
-    } catch (err) {
-      setError(`Could not turn Notion ${on ? 'on' : 'off'}: ${err.message}`);
-    }
-  }
-
-  return (
-    <>
-      <label className="settings-project-row mt-12">
-        <input type="checkbox" checked={enabled === true} disabled={enabled === null} onChange={handleChange} />
-        <span className="settings-project-name">Use Notion in “{project.name}”</span>
-      </label>
-      {error && <div className="wizard-status-detail error" role="alert"><IconAlert /> {error}</div>}
-    </>
-  );
-}
-
-export default function NotionTab({ project }) {
+export default function NotionTab() {
   const [connection, setConnection] = useState(null); // { state, workspace }
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false); // approval is open in another tab
@@ -86,7 +50,7 @@ export default function NotionTab({ project }) {
   }
 
   async function handleDisconnect() {
-    if (!window.confirm('Disconnect Notion? It is then turned off in every project.')) return;
+    if (!window.confirm('Disconnect Notion? No project can use it after that.')) return;
     setBusy(true);
     setWaiting(false);
     try {
@@ -110,8 +74,8 @@ export default function NotionTab({ project }) {
         it reads are sent to your language model, like your documents.
       </div>
       <div className="wizard-step-desc">
-        Connecting does not turn Notion on yet. After it, tick the box for each
-        project that may use Notion, here or in the Sources panel.
+        Once connected, every project uses it: the assistant searches Notion
+        when your documents don&apos;t have the answer.
       </div>
 
       {connection && (
@@ -121,8 +85,6 @@ export default function NotionTab({ project }) {
           {waiting && !connected && '. Approve it in the tab that opened, then come back here.'}
         </div>
       )}
-
-      {connected && project && <ProjectSwitch key={project.id} project={project} />}
 
       <div className="row-gap-sm mt-12">
         {connected ? (

@@ -172,7 +172,7 @@ export async function mockApi(page, overrides = {}) {
     }
 
     if (method === 'GET' && /\/connections\/notion$/.test(path)) {
-      return respond(overrides.notion ?? { enabled: false, state: 'not_connected' });
+      return respond(overrides.notion ?? { state: 'not_connected', workspace: null });
     }
 
     // ── Studio data ───────────────────────────────────────────────────────────

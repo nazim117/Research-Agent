@@ -418,6 +418,6 @@ Research Agent is the entire scope of this repository:
 - Bundled embeddings service (Hugging Face Text Embeddings Inference)
 - Local Ollama chat, or a cloud OpenAI-compatible chat provider
 - Bundled SearXNG web search, or Exa or Brave Search as alternatives
-- Notion as a read-only source, over MCP: connect it once, then turn it on per project
+- Notion as a read-only source, over MCP: connect it once, and every project can use it
 - React dashboard with a first-run Setup Wizard and a Settings page
 - Chrome extension

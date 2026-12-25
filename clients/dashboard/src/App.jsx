@@ -5,6 +5,7 @@ import {
   IconX, IconSettings, IconRefresh, IconUpload, IconLoader,
   IconSearch, IconBook, IconBot, IconClipboard, IconSun, IconCheck, IconAlert,
   IconTrash, IconChevronLeft, IconChevronRight, IconGlobe, IconSparkles, IconStop,
+  IconNotion,
 } from './icons.jsx';
 import SetupWizard, { STATUS_KEY as WIZARD_STATUS_KEY } from './wizard/SetupWizard.jsx';
 import SettingsPage from './settings/SettingsPage.jsx';
@@ -224,24 +225,17 @@ function DropZone({ busy, url, setUrl, onFile, onUrl }) {
 }
 
 // The user's Notion workspace: searched live, so there are no chunks to count.
-function NotionSource({ notion, onToggle, onOpenSettings }) {
-  const connected = notion.state === 'connected';
+// Once connected, every project uses it.
+function NotionSource({ state, onOpenSettings }) {
   return (
-    <div className={`source-item${notion.enabled && connected ? '' : ' source-item-disabled'}`} data-testid="notion-source">
-      <input
-        type="checkbox"
-        checked={notion.enabled}
-        disabled={!connected && !notion.enabled}
-        onChange={e => onToggle(e.target.checked)}
-        aria-label="Use Notion in this project"
-        title={notion.enabled ? 'This project can search your Notion — click to turn off' : 'Off for this project — click to turn on'}
-      />
+    <div className="source-item" data-testid="notion-source">
+      <IconNotion />
       <span className="source-name">Notion</span>
-      {connected
-        ? <span className="source-chunks">{notion.enabled ? 'whole workspace' : 'off, tick to use'}</span>
+      {state === 'connected'
+        ? <span className="source-chunks">whole workspace</span>
         : (
           <button type="button" className="link-btn" onClick={onOpenSettings}>
-            {notion.state === 'expired' ? 'Connect again' : 'Connect'}
+            {state === 'expired' ? 'Connect again' : 'Connect'}
           </button>
         )}
     </div>
@@ -255,7 +249,7 @@ function LeftPane({ projectId, sourcesKey, onSourcesChange, onOpenNotionSettings
   const [searchResults, setSearchResults] = useState([]);
   const [searching, setSearching] = useState(false);
   const [sources, setSources] = useState([]);
-  const [notion, setNotion] = useState(null); // {enabled, state}; null = unknown
+  const [notion, setNotion] = useState(null); // its state; null = unknown
   const [flashcardSourceBusy, setFlashcardSourceBusy] = useState(null);
 
   useEffect(() => {
@@ -267,8 +261,8 @@ function LeftPane({ projectId, sourcesKey, onSourcesChange, onOpenNotionSettings
     setNotion(null);
     if (!projectId) return;
     let current = true;
-    const load = () => api.getProjectNotion(projectId)
-      .then(n => { if (current) setNotion(n); })
+    const load = () => api.getNotionConnection()
+      .then(n => { if (current) setNotion(n.state); })
       .catch(() => { if (current) setNotion(null); });
     load();
     window.addEventListener('focus', load);
@@ -342,15 +336,6 @@ function LeftPane({ projectId, sourcesKey, onSourcesChange, onOpenNotionSettings
       setToast({ message: `Flashcard generation failed: ${err.message}` });
     } finally {
       setFlashcardSourceBusy(null);
-    }
-  }
-
-  async function handleToggleNotion(enabled) {
-    try {
-      await api.setProjectNotion(projectId, enabled);
-      setNotion(n => ({ ...n, enabled }));
-    } catch (err) {
-      setToast({ message: `Could not turn Notion ${enabled ? 'on' : 'off'}: ${err.message}` });
     }
   }
 
@@ -467,7 +452,7 @@ function LeftPane({ projectId, sourcesKey, onSourcesChange, onOpenNotionSettings
             ))
           )}
           {notion && (
-            <NotionSource notion={notion} onToggle={handleToggleNotion} onOpenSettings={onOpenNotionSettings} />
+            <NotionSource state={notion} onOpenSettings={onOpenNotionSettings} />
           )}
         </div>
 

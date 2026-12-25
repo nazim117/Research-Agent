@@ -64,7 +64,6 @@ from config import settings
 from connections import (
     Connection,
     ConnectionFailed,
-    ProjectConnections,
     SignInDeclined,
     token_store,
 )
@@ -93,7 +92,6 @@ vstore = VectorStore(url=settings.qdrant_url)
 transcript_store = TranscriptStore(settings.sqlite_path)
 document_state_store = DocumentStateStore(settings.sqlite_path)
 flashcard_store = FlashcardStore(settings.sqlite_path)
-project_connections = ProjectConnections(settings.sqlite_path)
 notion_connection = Connection(
     "notion",
     notion.SERVER_URL,
@@ -143,7 +141,6 @@ async def lifespan(app: FastAPI):
     await transcript_store.init()
     await document_state_store.init()
     await flashcard_store.init()
-    await project_connections.init()
 
     # Fail fast if the LLM configuration is incomplete — better to refuse to
     # start than to discover a missing API key on the first real user request.
@@ -662,7 +659,7 @@ async def get_notion_callback(issuer_hash: str, request: Request) -> HTMLRespons
     try:
         await notion_connection.finish(str(request.url), request.cookies.get(_SIGN_IN_COOKIE) or "none")
         title, status = "Notion is connected", 200
-        text = "You can close this tab.  Turn Notion on in the Sources panel of each project that may use it."
+        text = "You can close this tab.  The assistant now uses Notion in every project."
     except SignInDeclined:
         text = "Access was not given.  You can start again from Settings > Notion."
     except ConnectionFailed:
@@ -679,33 +676,15 @@ async def get_notion_callback(issuer_hash: str, request: Request) -> HTMLRespons
 
 @app.delete("/connections/notion", dependencies=[Depends(_check_origin)])
 async def delete_notion_connection():
-    """Forget the tokens, and turn Notion off in every project."""
-    await project_connections.delete_by_connection("notion")
+    """Forget the tokens."""
     await notion_connection.disconnect()
     return {"ok": True}
 
 
-@app.get("/projects/{project_id}/connections/notion")
-async def get_project_notion(project_id: str):
-    """Whether this project may use Notion, and whether that works now."""
-    await _require_project(project_id)
-    return {
-        "enabled": await project_connections.enabled(project_id, "notion"),
-        "state": (await notion_connection.status()).state,
-    }
-
-
-@app.patch("/projects/{project_id}/connections/notion", dependencies=[Depends(_check_origin)])
-async def set_project_notion(project_id: str, req: SetSourceEnabledRequest):
-    await _require_project(project_id)
-    await project_connections.set_enabled(project_id, "notion", req.enabled)
-    return {"enabled": req.enabled}
-
-
-async def _connected_tools(project_id: str, question: str) -> list[agent.Tool]:
-    """The Notion tools, if the user turned Notion on for this project.  With an
+async def _connected_tools(question: str) -> list[agent.Tool]:
+    """The Notion tools, in every project once Notion is connected.  With an
     expired sign-in they are still offered: their error tells what to do."""
-    if not await project_connections.enabled(project_id, "notion"):
+    if (await notion_connection.status()).state == "not_connected":
         return []
     return notion.notion_tools(notion_connection, question, settings.research_page_chars)
 
@@ -767,7 +746,6 @@ async def delete_project(project_id: str):
     await transcript_store.delete_by_project(project_id)
     await document_state_store.delete_by_project(project_id)
     await flashcard_store.delete_by_project(project_id)
-    await project_connections.delete_by_project(project_id)
 
     deleted = await project_store.delete(project_id)
     if not deleted:
@@ -1285,7 +1263,7 @@ async def post_research_stream(req: ResearchRequest):
 
 async def _run_research(req: ResearchRequest, on_event: agent.OnEvent | None = None) -> agent.AgentResult:
     earlier = await store.history(req.project_id, req.session_id, limit=6) if req.session_id else []
-    connected = await _connected_tools(req.project_id, _typed(req, earlier))
+    connected = await _connected_tools(_typed(req, earlier))
     tools, llm, limits = _research_setup(req, on_event, earlier, connected)
     start = agent.after_conversation(req.message, tools, limits.max_steps, earlier)
     result = await agent.run_agent(req.message, tools, llm, limits, on_event, start)
