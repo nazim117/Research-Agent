@@ -149,7 +149,7 @@ which runs four steps an eval harness or agent loop can also call alone:
    `conversations` (memory), then `deps.retriever` (default
    `rag.DenseRetriever`, top `RAG_TOP_K`) over `documents` minus
    disabled sources — all filtered by `project_id`. If the request has
-   `web_search: true` (a UI toggle — the LLM never decides this itself), call
+   `web_search: true` (API only, the dashboard no longer sends it), call
    `web_tools.web_search`; a `WebToolError` degrades to a note in the
    prompt, not a 500.
 2. **`build_prompt`** (pure, no I/O): refusal filtering, memory-hit and
@@ -202,7 +202,8 @@ project (`mode = "agent"` in an eval config). `POST /research/stream` runs
 the same loop with `run_agent`'s `on_event` hook and streams `step_start` /
 `action` / `step_done` events as NDJSON, then a `done` event with the full
 response. The dashboard's Research toggle uses it to show the agent's steps
-live (`AgentTrace` in `App.jsx`); research turns are not saved to history.
+live (`AgentTrace` in `App.jsx`) and always sends `web_search: true`: there is
+no separate web search button; research turns are not saved to history.
 
 ### Deep research: `POST /research/deep` (`deep_research.py`)
 

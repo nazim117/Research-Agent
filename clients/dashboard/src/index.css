@@ -394,7 +394,7 @@ body.pane-resizing * { user-select: none; }
   font-weight: 600; flex-shrink: 0;
 }
 
-.web-search-toggle {
+.research-toggle {
   height: 42px; border-radius: var(--r-pill); flex-shrink: 0;
 }
 

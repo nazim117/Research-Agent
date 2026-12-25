@@ -436,7 +436,7 @@ const CHAT_SESSION_ID = 'default';
 // with its query, and (on click) what the tool returned.  Expanded while the
 // agent works; folds into a one-line summary once the answer is in.
 
-const TOOL_ICONS = { search_documents: IconSearch, web_search: IconGlobe };
+const TOOL_ICONS = { search_documents: IconSearch, web_search: IconGlobe, read_page: IconGlobe };
 
 // Fold one streamed event into a message's steps array.
 function applyAgentEvent(steps, event) {
@@ -464,7 +464,7 @@ const STOP_LABELS = {
 function AgentTrace({ steps, running, stats }) {
   const [open, setOpen] = useState(null);       // null = follow `running`
   const expanded = open ?? running;
-  const searches = steps.filter(s => s.tool && s.status !== 'error').length;
+  const searches = steps.filter(s => s.tool && s.tool !== 'read_page' && s.status !== 'error').length;
 
   let summary;
   if (running) {
@@ -515,6 +515,7 @@ function AgentStepRow({ step }) {
             <ToolIcon />
             <code>{step.tool}</code>
             {step.args?.query && <span className="agent-tool-arg">“{step.args.query}”</span>}
+            {step.args?.url && <span className="agent-tool-arg">{step.args.url}</span>}
             {working && <IconLoader className="spin" />}
           </div>
         )}
@@ -535,7 +536,6 @@ function ChatPane({ projectId }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
-  const [webSearchEnabled, setWebSearchEnabled] = useState(false);
   const [researchEnabled, setResearchEnabled] = useState(false);
   const [openCitation, setOpenCitation] = useState(null);
   const bottomRef = useRef(null);
@@ -564,7 +564,7 @@ function ChatPane({ projectId }) {
       return;
     }
     try {
-      const res = await api.chat(projectId, CHAT_SESSION_ID, text, webSearchEnabled);
+      const res = await api.chat(projectId, CHAT_SESSION_ID, text);
       setMessages(prev => [...prev, { role: 'assistant', content: res.reply, citations: res.citations ?? [] }]);
     } catch (err) {
       setMessages(prev => [...prev, { role: 'assistant', content: `⚠ Error: ${err.message}` }]);
@@ -582,7 +582,7 @@ function ChatPane({ projectId }) {
     const update = fn => setMessages(prev => prev.map(m => (m.id === id ? fn(m) : m)));
     setMessages(prev => [...prev, { id, role: 'assistant', content: '', steps: [], running: true }]);
     try {
-      const done = await api.researchStream(projectId, text, webSearchEnabled,
+      const done = await api.researchStream(projectId, text,
         event => update(m => ({ ...m, steps: applyAgentEvent(m.steps, event) })));
       update(m => ({
         ...m,
@@ -653,22 +653,12 @@ function ChatPane({ projectId }) {
       <div className="chat-input-area">
         <button
           type="button"
-          className={`btn btn-sm web-search-toggle ${webSearchEnabled ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setWebSearchEnabled(v => !v)}
-          aria-pressed={webSearchEnabled}
-          title={webSearchEnabled ? 'Web search is on for the next message' : 'Turn on web search for the next message'}
-          data-testid="chat-web-search-toggle"
-        >
-          <IconGlobe /> Web search
-        </button>
-        <button
-          type="button"
-          className={`btn btn-sm web-search-toggle ${researchEnabled ? 'btn-primary' : 'btn-secondary'}`}
+          className={`btn btn-sm research-toggle ${researchEnabled ? 'btn-primary' : 'btn-secondary'}`}
           onClick={() => setResearchEnabled(v => !v)}
           aria-pressed={researchEnabled}
           title={researchEnabled
-            ? 'Research mode: an agent searches step by step before it answers'
-            : 'Turn on research mode: an agent searches step by step before it answers'}
+            ? 'Research is on: an agent searches your documents and the web before it answers'
+            : 'Turn on research: an agent searches your documents and the web before it answers'}
           data-testid="chat-research-toggle"
         >
           <IconSparkles /> Research
