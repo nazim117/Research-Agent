@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -332,22 +333,34 @@ _FINAL_STEP_NOTE = (
 )
 
 
+# The end of an {"answer": "..."} reply, and the escapes that can be in it.
+_ANSWER = re.compile(r'"answer"\s*:\s*"(.*)"\s*\}', re.DOTALL)
+_ESCAPE = re.compile(r'\\(["\\/nt])')
+
+
 def parse_action(text: str) -> dict:
     """The JSON object in the model's reply.
 
     Models often wrap JSON in ``` fences or add a sentence around it, so take
     the first {...} that parses rather than requiring a pure JSON reply.
+    strict=False accepts real line breaks inside a string, which models write
+    in longer answers although JSON wants them as \\n.
     """
+    decoder = json.JSONDecoder(strict=False)
     start = text.find("{")
     while start != -1:
         try:
-            obj, _ = json.JSONDecoder().raw_decode(text[start:])
+            obj, _ = decoder.raw_decode(text[start:])
         except json.JSONDecodeError:
             start = text.find("{", start + 1)
             continue
         if isinstance(obj, dict):
             return obj
         start = text.find("{", start + 1)
+    # Models also forget to escape a quote inside a long answer, which no JSON
+    # parser accepts.  The answer comes last, so it is still clear where it ends.
+    if m := _ANSWER.search(text):
+        return {"answer": _ESCAPE.sub(lambda e: {"n": "\n", "t": "\t"}.get(e[1], e[1]), m[1])}
     raise ValueError("no JSON object in the reply")
 
 

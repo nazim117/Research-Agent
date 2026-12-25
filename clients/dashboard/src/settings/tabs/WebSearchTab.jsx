@@ -88,7 +88,7 @@ export default function WebSearchTab() {
   return (
     <div className="settings-section">
       <div className="wizard-step-desc">
-        The search engine used when you turn on web search for a message. Only the active one
+        The search engine that Research uses. Only the active one
         is used: if it fails, you see the error. Changes work right away.
       </div>
 

@@ -9,5 +9,5 @@ top_k = 3
 agent_max_steps = 6
 agent_max_tokens = 60000
 deep_max_questions = 4
-deep_max_rounds = 3
+deep_max_rounds = 2
 deep_max_tokens = 300000

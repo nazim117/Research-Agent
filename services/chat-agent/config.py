@@ -78,7 +78,7 @@ class Settings(BaseSettings):
     # also keeps to the /research limits above.
     deep_research_max_tokens: int = 300_000
     deep_research_max_cost_usd: float = 0.0
-    deep_research_max_rounds: int = 3       # 1 = no follow-up research
+    deep_research_max_rounds: int = 2       # 1 = no follow-up research
     deep_research_max_questions: int = 4    # researchers per round
     # LLM calls at the same time.  Ollama always gets one: it queues the rest,
     # and the time spent in its queue counts towards LLM_TIMEOUT_S.

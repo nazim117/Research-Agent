@@ -17,8 +17,8 @@ test.describe('research mode', () => {
   });
 
   test('shows the agent trace, then the answer with citations', async ({ page }) => {
-    let streamed = false;
-    page.on('request', r => { if (r.url().endsWith('/api/research/stream')) streamed = true; });
+    let sent = null;
+    page.on('request', r => { if (r.url().endsWith('/api/research/stream')) sent = r.postDataJSON(); });
 
     const toggle = page.getByTestId('chat-research-toggle');
     await toggle.click();
@@ -30,7 +30,7 @@ test.describe('research mode', () => {
     const message = page.getByTestId('chat-message').last();
     // The [1] marker is shown as a button labelled 1.
     await expect(message).toContainText('The launch is planned for March 1.');
-    expect(streamed).toBe(true);
+    expect(sent.web_search, 'research always includes the web').toBe(true);
 
     // Once answered, the trace folds into a one-line summary.
     const summary = message.getByTestId('agent-trace-summary');
@@ -62,6 +62,35 @@ test.describe('research mode', () => {
     const message = page.getByTestId('chat-message').last();
     await expect(message).toContainText('I stopped before finding an answer.');
     await expect(message.getByTestId('agent-trace-summary')).toContainText('stopped: the model call failed');
+  });
+
+  test('research is the only search button', async ({ page }) => {
+    const area = page.locator('.chat-input-area');
+    await expect(area.getByRole('button', { name: 'Research' })).toBeVisible();
+    await expect(area.getByRole('button', { name: 'Web search' })).toHaveCount(0);
+  });
+
+  test('an opened page is shown by its address and is not counted as a search', async ({ page }) => {
+    const step = (n, tool, args) => [
+      { type: 'step_start', step: n, final: false },
+      { type: 'action', step: n, thought: '', tool, args },
+      { type: 'step_done', step: { step: n, thought: '', tool, args, observation: '', error: null,
+        prompt_tokens: 1, completion_tokens: 1 } },
+    ];
+    await mockApi(page, { researchEvents: [
+      ...step(1, 'web_search', { query: 'launch' }),
+      ...step(2, 'read_page', { url: 'https://example.com/launch' }),
+      { type: 'done', answer: 'In March.', stop_reason: 'answered', citations: [], steps: [],
+        prompt_tokens: 2, completion_tokens: 2, total_tokens: 4, cost_usd: null },
+    ] });
+    await page.getByTestId('chat-research-toggle').click();
+    await page.getByTestId('chat-input').fill('When?');
+    await page.getByTestId('chat-input').press('Enter');
+
+    const summary = page.getByTestId('agent-trace-summary').last();
+    await expect(summary).toContainText('2 steps · 1 search ·');
+    await summary.click();
+    await expect(page.getByTestId('agent-tool').last()).toContainText('https://example.com/launch');
   });
 
   test('without research mode, messages still go to /chat', async ({ page }) => {

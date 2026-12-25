@@ -20,8 +20,8 @@ export const deleteProject = (id) => request('DELETE', `/projects/${id}`);
 // Rename hits the real PATCH /projects/{id} endpoint — not a stub.
 export const renameProject = (id, name) => patchProject(id, { name });
 
-export const chat = (projectId, sessionId, message, webSearch = false) =>
-  request('POST', '/chat', { project_id: projectId, session_id: sessionId, message, web_search: webSearch });
+export const chat = (projectId, sessionId, message) =>
+  request('POST', '/chat', { project_id: projectId, session_id: sessionId, message });
 
 // The research agent (POST /research/stream). Reads newline-delimited JSON
 // events as they arrive and hands each one to onEvent, so the UI can show
@@ -30,11 +30,13 @@ export const chat = (projectId, sessionId, message, webSearch = false) =>
 // citations and token usage; rejects on an "error" event. Like pullModel
 // below, a line can be split across network chunks, so a partial last line
 // is carried over to the next read.
-export async function researchStream(projectId, message, webSearch, onEvent) {
+//
+// Research always includes the web: there is no separate web search button.
+export async function researchStream(projectId, message, onEvent) {
   const res = await fetch(BASE + '/research/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ project_id: projectId, message, web_search: webSearch }),
+    body: JSON.stringify({ project_id: projectId, message, web_search: true }),
   });
   if (!res.ok) {
     const text = await res.text();

@@ -76,7 +76,7 @@ modes.
 ## Deep research vs the agent
 
 `mode = "deep"` answers with `/research/deep` (`deep_research.py`): plan,
-parallel researchers, gap check, report. **Not measured yet**: it needs an LLM.
+parallel researchers, gap check, report.
 Most `meadow` questions have one short answer, which can't show what deep
 research is for, so `datasets/meadow-broad` adds eight that need several
 passages each. Three runs answer three questions:
@@ -93,6 +93,24 @@ python -m evals run evals/configs/agent_adversarial.toml evals/configs/deep_adve
 `broad_agent_long.toml` is the control: the same single agent with 24 steps and
 a deep run's token budget. If it scores the same as `broad_deep`, the gain is
 from spending more and not from splitting the work up.
+
+First result (2026-12-25, eight broad questions, DeepSeek answering and
+judging, before the change below):
+
+| | broad_agent | broad_agent_long | broad_deep (3 rounds) |
+|---|---|---|---|
+| cited recall | 0.91 | 0.97 | 1.00 |
+| faithfulness | 0.99 | 0.96 | 0.97 |
+| tokens per question | 5,600 | 20,800 | 92,400 |
+
+No clear win: 0.97 against 1.00 is about one passage, and 18 chunks are few
+enough for one agent. Seven of eight runs used all three rounds, but round 1
+had found every needed passage in seven of them and round 3 added none in any.
+So the default is now two rounds, the gap check may ask for less, and a round
+that finds no new passage is the last. A fair test needs a larger corpus.
+
+Rerun with those changes: cited recall 1.00, faithfulness 0.98, 44,300 tokens
+per question (52% fewer). Four of eight stopped after round 1.
 
 - **agent_recall:** did the research find the passages? Covers everything the
   researchers saw.

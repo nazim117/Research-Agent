@@ -297,7 +297,7 @@ class DeepResearchFinding(BaseModel):
 
 class DeepResearchResponse(BaseModel):
     report: str  # Markdown; "" when stop_reason is "failed"
-    stop_reason: str  # complete | max_rounds | budget | llm_error | failed
+    stop_reason: str  # complete | nothing_new | max_rounds | budget | llm_error | failed
     citations: list[Citation]  # for the [N] in the report and in the findings
     findings: list[DeepResearchFinding]
     uncited: list[str]  # parts of the report that cite no source

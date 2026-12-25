@@ -102,7 +102,7 @@ async def test_plans_researches_checks_and_writes():
 
 async def test_a_gap_starts_another_round():
     llm = fake_llm(gaps=[questions("What is the licence?"), questions()])
-    r = await run_deep_research(QUESTION, [search_tool()], llm)
+    r = await run_deep_research(QUESTION, [search_tool()], llm, DeepLimits(max_rounds=3))
     assert [(f.question, f.round) for f in r.findings][-1] == ("What is the licence?", 2)
     assert r.stop_reason == "complete" and len(llm.calls["gap"]) == 2
     assert "Answer to What is Pebble? [2]" in llm.calls["gap"][0][1]["content"]
@@ -112,6 +112,14 @@ async def test_rounds_are_limited_and_the_last_one_is_not_checked():
     llm = fake_llm(gaps=[questions("More?"), questions("Even more?")])
     r = await run_deep_research(QUESTION, [search_tool()], llm, DeepLimits(max_rounds=2))
     assert r.stop_reason == "max_rounds" and len(llm.calls["gap"]) == 1
+
+
+async def test_a_round_that_finds_nothing_new_is_the_last():
+    llm = fake_llm(gaps=[questions("More?"), questions("Even more?")])
+    tool = search_tool(lambda q: [Source("doc.md", 0, "the only passage")])
+    r = await run_deep_research(QUESTION, [tool], llm, DeepLimits(max_rounds=5))
+    assert r.stop_reason == "nothing_new" and len(llm.calls["gap"]) == 1
+    assert max(f.round for f in r.findings) == 2 and r.report
 
 
 async def test_a_question_is_not_researched_twice():

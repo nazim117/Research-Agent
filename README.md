@@ -56,7 +56,7 @@ natively for hot reload during development (see [Quick Start](#quick-start)):
 | chat-agent | `services/chat-agent/` | FastAPI backend for projects, chat, RAG, memory, web search, and transcript processing |
 | qdrant | Docker image `qdrant/qdrant` | Vector database for conversation and document embeddings |
 | embeddings | Docker image `ghcr.io/huggingface/text-embeddings-inference` | Bundled, purpose-built embedding server (BAAI/bge-base-en-v1.5) — always used for RAG/memory, regardless of which chat provider is active |
-| searxng | Docker image `searxng/searxng` | Self-hosted web search backend for the agent's optional web-search toggle — no API key required |
+| searxng | Docker image `searxng/searxng` | Self-hosted web search backend for Research in the dashboard — no API key required |
 | dashboard | `clients/dashboard/` | React UI on port 5173 — `npm run dev` for hot reload, or the Docker Compose service |
 | extension | `clients/extension/` | Chrome side panel for chatting and ingesting current pages |
 | ollama | host service (optional) | Only needed if you choose local chat in Settings > LLM Models — not used for embeddings |
@@ -399,7 +399,7 @@ as the base when you open a pull request.
   OpenAI-compatible provider (chosen explicitly in Settings; nothing is sent
   to a cloud provider until you configure one).
 - Web search defaults to a bundled, self-hosted SearXNG instance (no API key,
-  no third party) and only runs when explicitly turned on for a message;
+  no third party) and only runs when you turn on Research;
   Exa and Brave Search are opt-in alternatives. Only the engine you picked is
   used, so a failure never sends your queries to another one.
 - The research agent opens web pages only at public internet addresses, so a
