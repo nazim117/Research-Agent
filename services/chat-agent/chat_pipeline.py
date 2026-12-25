@@ -35,7 +35,6 @@ from typing import Any
 from fastapi import HTTPException
 
 import agent
-from agent import cited_refs
 from llm import LLMResult
 from rag import Chunk, Retriever
 from web_pages import UrlAllowlist
@@ -455,7 +454,7 @@ def _check_sources(text: str, citations: list[agent.Citation]) -> str:
     """The rule to answer from sources only, checked in code: models that are
     told so still state facts from memory.  An answer that cites nothing may be
     fine (a greeting), so the model gets to look at it again, once."""
-    if {c.ref for c in citations}.intersection(cited_refs(text)):
+    if {c.ref for c in citations}.intersection(agent.cited_refs(text)):
         return ""
     return _UNCITED if citations else _NOTHING_FOUND
 
@@ -476,7 +475,7 @@ async def answer(
         check=_check_sources,
     )
     result = await agent.run_agent(message, tools, llm, limits, on_event, start)
-    cited = set(cited_refs(result.answer))
+    cited = set(agent.cited_refs(result.answer))
     if cited and not cited.intersection(c.ref for c in result.citations):
         # Every source it names is made up, and then so is what they are for.
         logger.warning("answer cites only sources that don't exist: %r", result.answer)

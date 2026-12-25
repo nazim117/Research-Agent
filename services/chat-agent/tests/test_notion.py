@@ -12,7 +12,6 @@ from fastapi.testclient import TestClient
 import agent
 import main
 import notion
-from agent import ToolError
 from connections import (
     Connection,
     ConnectionFailed,
@@ -129,7 +128,7 @@ async def test_search_then_read_then_follow_a_link(connected):
     assert hit.source == PLAN_URL
     assert hit.text == "Launch plan (in Work, last edited 2026-12-25)\nAbout the Launch plan"
 
-    with pytest.raises(ToolError, match="not known yet"):
+    with pytest.raises(agent.ToolError, match="not known yet"):
         await tools["read_notion_page"]({"page": BUDGET_URL})
 
     [page] = await tools["read_notion_page"]({"page": hit.source})
@@ -162,10 +161,10 @@ async def test_a_long_page_comes_in_parts_from_one_request():
 
 
 async def test_errors_reach_the_model_as_tool_errors(connected):
-    with pytest.raises(ToolError, match="object_not_found"):
+    with pytest.raises(agent.ToolError, match="object_not_found"):
         missing = "0" * 32
         await tools_of(connected, missing)["read_notion_page"]({"page": missing})
-    with pytest.raises(ToolError, match="non-empty"):
+    with pytest.raises(agent.ToolError, match="non-empty"):
         await tools_of(connected)["search_notion"]({})
 
 
