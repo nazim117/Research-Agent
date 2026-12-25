@@ -280,7 +280,17 @@ async def test_a_researcher_gets_no_more_than_its_share():
     assert budget.share(1)[1].max_tokens == 60_000
 
 
-async def test_dollar_budget():
+async def test_a_small_dollar_budget_means_fewer_researchers_who_can_finish():
+    # $1 per million: a researcher needs at least $0.01, the report $0.016 or 40%.
+    prices = AgentLimits(max_tokens=0, input_price_per_million=1.0, output_price_per_million=1.0)
+    budget = deep_research._Budget(None, DeepLimits(max_cost_usd=0.055, agent=prices))
+    n, each = budget.share(8)
+    assert n == 3 and each.max_cost_usd == pytest.approx(0.013)
+    assert deep_research._Budget(None, DeepLimits(max_cost_usd=0.01, agent=prices)).share(8)[0] == 0
+
+
+async def test_dollar_budget(monkeypatch):
+    monkeypatch.setattr(deep_research, "_MIN_RESEARCHER_TOKENS", 100)
     prices = AgentLimits(input_price_per_million=10.0, output_price_per_million=10.0)
     # Each call costs $0.0012.
     r = await run_deep_research(

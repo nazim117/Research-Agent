@@ -96,7 +96,7 @@ async def test_questions_over_the_limit_are_named():
     llm = fake_llm(SPLIT, {"answer": "ok"})
     r = await run(llm, deep=DeepLimits(max_questions=3))
     assert len(r.steps[0].parts) == 3
-    assert "Not researched, because the limit was reached:\n- What is Dog?" in llm.calls["agent"][1][-1]["content"]
+    assert "Say so in your answer:\n- What is Dog?" in llm.calls["agent"][1][-1]["content"]
 
 
 async def test_with_one_question_allowed_the_tool_is_not_offered():
@@ -122,6 +122,16 @@ async def test_the_budget_covers_the_researchers_and_still_leaves_an_answer():
     r = await run(llm, AgentLimits(max_total_tokens=17_000))
     assert (r.answer, r.stop_reason) == ("short [1]", "answered")
     assert "last step" in llm.calls["agent"][1][-1]["content"]
+
+
+async def test_running_out_after_a_split_still_ends_in_an_answer():
+    # Refused a second round for lack of money: write up what is there.
+    prices = {"input_price_per_million": 1.0, "output_price_per_million": 1.0}
+    llm = fake_llm(SPLIT, SPLIT, {"answer": "what I have [1]"}, usage=TokenUsage(3000, 100, 3100))
+    r = await run(llm, AgentLimits(max_tokens=0, max_cost_usd=0.042, **prices),
+                  DeepLimits(max_questions=8, max_cost_usd=0.042, agent=AgentLimits(**prices)))
+    assert (r.answer, r.stop_reason) == ("what I have [1]", "answered")
+    assert "Not researched" in llm.calls["agent"][1][-1]["content"]
 
 
 async def test_too_little_budget_means_no_researchers():

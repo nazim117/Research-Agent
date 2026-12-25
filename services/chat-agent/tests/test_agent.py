@@ -176,19 +176,27 @@ async def test_token_budget_forces_the_final_step_early():
     assert "last step" in llm.calls[1][-1]["content"]
 
 
-async def test_token_budget_hard_stop_when_already_over():
-    llm = scripted(tool_call("a"), usage=TokenUsage(500, 100, 600))
+async def test_a_run_that_is_over_budget_still_answers():
+    llm = scripted(tool_call("a"), answer("short"), usage=TokenUsage(500, 100, 600))
     r = await run_agent(QUESTION, [search()], llm, AgentLimits(max_tokens=200))
-    assert (r.stop_reason, len(llm.calls)) == ("budget", 1)
+    assert (r.answer, r.stop_reason, len(llm.calls)) == ("short", "answered", 2)
+    assert "last step" in llm.calls[1][-1]["content"]
+
+
+async def test_arguments_next_to_the_tool_name_are_accepted():
+    log = []
+    llm = scripted({"thought": "t", "tool": "search_documents", "query": "launch"}, answer("March [1]."))
+    r = await run_agent(QUESTION, [search(log=log)], llm)
+    assert log == [{"query": "launch"}] and r.steps[0].error is None
 
 
 async def test_dollar_budget_applies_when_prices_are_known():
     limits = AgentLimits(max_tokens=0, max_cost_usd=0.001,
                          input_price_per_million=10.0, output_price_per_million=10.0)
     # 120 tokens * $10/M = $0.0012 per call: over budget after the first call.
-    llm = scripted(tool_call("a"))
+    llm = scripted(tool_call("a"), answer("short"))
     r = await run_agent(QUESTION, [search()], llm, limits)
-    assert r.stop_reason == "budget"
+    assert r.answer == "short" and "last step" in llm.calls[1][-1]["content"]
 
 
 async def test_dollar_budget_is_ignored_without_prices():
