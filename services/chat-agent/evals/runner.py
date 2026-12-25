@@ -39,7 +39,7 @@ from fastapi import HTTPException
 import agent
 import deep_research
 import rag
-from chat_pipeline import ChatContext, build_prompt
+from chat_pipeline import ChatContext, answer, build_prompt, loop_instructions
 from config import settings
 from evals import metrics
 from evals.dataset import CATEGORIES, Dataset, load_dataset
@@ -136,7 +136,7 @@ async def _run_question(cfg, q, project_id, retriever, llm, scorer, sources) -> 
         row["reciprocal_rank"] = metrics.reciprocal_rank(rel)
 
     if cfg.mode in AGENT_MODES:
-        await _agent_answer(cfg, q, project_id, retriever, llm, scorer, row, sources)
+        await _agent_answer(cfg, q, project_id, retriever, llm, scorer, row, sources, chunks[: cfg.top_k])
     elif cfg.generate:
         # Same prompt production builds, with no history or memory: only the
         # top_k retrieved chunks, exactly as /chat would see them.
@@ -171,9 +171,11 @@ async def _run_question(cfg, q, project_id, retriever, llm, scorer, sources) -> 
     return row
 
 
-async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict, sources: list[str]) -> None:
-    """Answer with the /research loop, or with /research/deep when cfg.mode is
-    "deep", and score it into `row`.
+async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict, sources: list[str],
+                        first_chunks: list) -> None:
+    """Answer with the /research loop, with /research/deep when cfg.mode is
+    "deep", or with /chat's loop when it is "chat", and score it into `row`.
+    first_chunks is what the question itself finds, which "chat" starts from.
 
     The agent's search tool returns top_k chunks per query, like production's
     RAG_TOP_K, but the agent may search several times.  So it is judged
@@ -222,6 +224,14 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict, s
             "warnings": deep.warnings,
         }
         result, seen_by_agent = _as_agent_result(deep)
+    elif cfg.mode == "chat":
+        prompt = build_prompt(
+            q.question, EVAL_SESSION,
+            ChatContext(recent=[], memory_hits=[], doc_chunks=first_chunks),
+            loop_instructions(tools, limits.max_steps),
+        )
+        result = await answer(q.question, prompt, tools, llm, limits)
+        seen_by_agent = result.citations
     else:
         if cfg.agent_split:
             limits.max_total_tokens = cfg.deep_max_tokens
@@ -252,7 +262,7 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict, s
         seen = [metrics.RankedChunk(c.source, c.text) for c in seen_by_agent]
         rel = metrics.relevance(q.expected, seen)
         row["agent_recall"] = metrics.recall_at_k(rel, len(q.expected), len(seen) or 1)
-    if not result.answer or (cfg.mode == "agent" and result.stop_reason != "answered"):
+    if not result.answer or (cfg.mode != "deep" and result.stop_reason != "answered"):
         error = next((s.error for s in reversed(result.steps) if s.error), "")
         row["answer_error"] = f"agent stopped ({result.stop_reason}): {error}"
 

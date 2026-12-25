@@ -210,7 +210,8 @@ The active API is served by `services/chat-agent/main.py`.
 | GET | `/projects/{project_id}/risks` | List transcript risks |
 | GET | `/projects/{project_id}/briefing` | Generate a project briefing |
 | GET | `/projects/{project_id}/sources` | List ingested sources |
-| POST | `/chat` | Chat with project memory and RAG |
+| POST | `/chat` | Chat with project memory and RAG; answers only from sources |
+| POST | `/chat/stream` | The same, with its steps as newline-delimited JSON |
 | POST | `/research` | One agent searches step by step, then answers. It sends out parallel researchers when a question has many parts |
 | POST | `/research/deep` | Always splits the question up: plans, researches the parts in parallel, checks for gaps and writes a report. Kept to compare with `/research` |
 | GET | `/memory/search` | Debug semantic conversation memory search |

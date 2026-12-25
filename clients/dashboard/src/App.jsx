@@ -429,11 +429,11 @@ function LeftPane({ projectId, sourcesKey, onSourcesChange, setToast }) {
 
 const CHAT_SESSION_ID = 'default';
 
-// ─── Research agent trace ──────────────────────────────────────────────────
+// ─── Agent trace ───────────────────────────────────────────────────────────
 //
-// Shows what the /research agent is doing, step by step, the way Claude Code
-// shows its thinking and tool calls: each step's thought, the tool it called
-// with its query, and (on click) what the tool returned.  Expanded while the
+// Shows what the agent behind /chat or /research is doing, step by step, the
+// way Claude Code shows its thinking and tool calls: each step's thought, the
+// tool it called with its query, and (on click) what the tool returned.  Expanded while the
 // agent works; folds into a one-line summary once the answer is in.
 //
 // For a question with many parts the agent can send out researchers, one per
@@ -493,7 +493,7 @@ const STOP_LABELS = {
   llm_error: 'the model call failed',
 };
 
-function AgentTrace({ steps, running, stats }) {
+function AgentTrace({ steps, running, stats, research }) {
   const [open, setOpen] = useState(null);       // null = follow `running`
   const expanded = open ?? running;
   const every = allSteps(steps);
@@ -502,9 +502,10 @@ function AgentTrace({ steps, running, stats }) {
 
   let summary;
   if (running) {
-    summary = `Researching… step ${every.length}`;
+    summary = `${research ? 'Researching' : 'Thinking'}… step ${every.length}`;
   } else {
-    summary = `${stats?.stop_reason === 'user' ? 'Stopped after' : 'Researched in'} ${countLabel(every.length, 'step', 'steps')}`;
+    const verb = research ? 'Researched in' : 'Answered in';
+    summary = `${stats?.stop_reason === 'user' ? 'Stopped after' : verb} ${countLabel(every.length, 'step', 'steps')}`;
     if (researchers) summary += ` · ${countLabel(researchers, 'researcher', 'researchers')}`;
     summary += ` · ${countLabel(searches, 'search', 'searches')}`;
     if (stats?.total_tokens) summary += ` · ${stats.total_tokens.toLocaleString()} tokens`;
@@ -602,9 +603,8 @@ function AgentPartRow({ part }) {
 function ChatPane({ projectId }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
-  const [busy, setBusy] = useState(false);
   const [researchEnabled, setResearchEnabled] = useState(false);
-  // The AbortController of the research that is running, if any.
+  // The AbortController of the answer being worked on, if any.
   const [running, setRunning] = useState(null);
   const [openCitation, setOpenCitation] = useState(null);
   const bottomRef = useRef(null);
@@ -618,51 +618,39 @@ function ChatPane({ projectId }) {
     return () => { cancelled = true; };
   }, [projectId]);
 
-  // Leaving the project ends its research: nobody would see the answer.
+  // Leaving the project stops the work: nobody would see the answer.
   useEffect(() => () => running?.abort(), [projectId, running]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
+  // An assistant message that fills in as the agent streams its steps, then
+  // gets the answer.  Chat turns are saved by the server.  Research turns are
+  // not (the /research endpoint is stateless), so they are gone after a reload.
   async function send() {
     const text = input.trim();
-    if (!text || busy || !projectId) return;
-    setInput('');
-    setBusy(true);
-    setMessages(prev => [...prev, { role: 'user', content: text }]);
-    if (researchEnabled) {
-      await research(text);
-      return;
-    }
-    try {
-      const res = await api.chat(projectId, CHAT_SESSION_ID, text);
-      setMessages(prev => [...prev, { role: 'assistant', content: res.reply, citations: res.citations ?? [] }]);
-    } catch (err) {
-      setMessages(prev => [...prev, { role: 'assistant', content: `⚠ Error: ${err.message}` }]);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  // Research mode: an assistant message that fills in as the agent streams
-  // its steps, then gets the answer.  Research turns are not saved to the
-  // conversation history (the /research endpoint is stateless), so they are
-  // gone after a reload.
-  async function research(text) {
+    if (!text || running || !projectId) return;
+    const research = researchEnabled;
     const id = Date.now();
     const controller = new AbortController();
+    setInput('');
     setRunning(controller);
+    setMessages(prev => [
+      ...prev,
+      { role: 'user', content: text },
+      { id, role: 'assistant', content: '', steps: [], running: true, research },
+    ]);
     const update = fn => setMessages(prev => prev.map(m => (m.id === id ? fn(m) : m)));
-    setMessages(prev => [...prev, { id, role: 'assistant', content: '', steps: [], running: true }]);
+    const onEvent = event => update(m => ({ ...m, steps: applyAgentEvent(m.steps, event) }));
     try {
-      const done = await api.researchStream(projectId, text,
-        event => update(m => ({ ...m, steps: applyAgentEvent(m.steps, event) })),
-        controller.signal);
+      const done = research
+        ? await api.researchStream(projectId, text, onEvent, controller.signal)
+        : await api.chatStream(projectId, CHAT_SESSION_ID, text, onEvent, controller.signal);
       update(m => ({
         ...m,
         running: false,
-        content: done.answer || 'I stopped before finding an answer.',
+        content: (research ? done.answer : done.reply) || 'I stopped before finding an answer.',
         citations: done.citations ?? [],
         stats: { total_tokens: done.total_tokens, cost_usd: done.cost_usd, stop_reason: done.stop_reason },
       }));
@@ -672,7 +660,7 @@ function ChatPane({ projectId }) {
         ...m,
         running: false,
         steps: haltSteps(m.steps),
-        content: stopped ? 'You stopped this research.' : `⚠ Error: ${err.message}`,
+        content: stopped ? `You stopped this ${research ? 'research' : 'answer'}.` : `⚠ Error: ${err.message}`,
         stats: stopped && {
           stop_reason: 'user',
           // What the finished steps used.  A call that was cut off isn't in it.
@@ -681,7 +669,6 @@ function ChatPane({ projectId }) {
       }));
     } finally {
       setRunning(null);
-      setBusy(false);
     }
   }
 
@@ -701,7 +688,7 @@ function ChatPane({ projectId }) {
   return (
     <div className="chat-pane">
       <div className="chat-messages">
-        {messages.length === 0 && !busy && (
+        {messages.length === 0 && (
           <div className="chat-empty-state chat-empty-inline">
             <div className="chat-empty-icon"><IconBot /></div>
             <div className="chat-empty-text">Hey! Ask me anything about this project.</div>
@@ -712,7 +699,7 @@ function ChatPane({ projectId }) {
         {messages.map((m, i) => (
           <div key={i} className={`message ${m.role === 'user' ? 'user' : ''}`}>
             <div className={`bubble ${m.role === 'user' ? 'user' : 'ai'}`} data-testid={m.role === 'user' ? 'chat-message-user' : 'chat-message'}>
-              {m.steps && <AgentTrace steps={m.steps} running={m.running} stats={m.stats} />}
+              {m.steps && <AgentTrace steps={m.steps} running={m.running} stats={m.stats} research={m.research} />}
               {m.content && (
                 <div className="prose">
                   <CitedMarkdown text={m.content} citations={m.citations} onOpen={setOpenCitation} />
@@ -724,16 +711,6 @@ function ChatPane({ projectId }) {
             </div>
           </div>
         ))}
-
-        {busy && !messages.at(-1)?.running && (
-          <div className="message">
-            <div className="typing-indicator">
-              <div className="dot" />
-              <div className="dot" />
-              <div className="dot" />
-            </div>
-          </div>
-        )}
         <div ref={bottomRef} />
       </div>
 
@@ -745,7 +722,7 @@ function ChatPane({ projectId }) {
           aria-pressed={researchEnabled}
           title={researchEnabled
             ? 'Research is on: an agent searches your documents and the web before it answers'
-            : 'Turn on research: an agent searches your documents and the web before it answers'}
+            : 'Research is off: answers come from your documents only'}
           data-testid="chat-research-toggle"
         >
           <IconSparkles /> Research
@@ -757,27 +734,26 @@ function ChatPane({ projectId }) {
           onKeyDown={handleKey}
           placeholder="Ask anything… (Enter to send, Shift+Enter for newline)"
           rows={1}
-          disabled={busy && !running}
           data-testid="chat-input"
         />
         {running && !input.trim() ? (
           <button
             className="btn send-btn btn-secondary"
             onClick={() => running.abort()}
-            title="Stop the research"
+            title="Stop"
             data-testid="chat-stop"
           >
             <IconStop /> Stop
           </button>
         ) : (
           <button
-            className={`btn send-btn ${busy || !input.trim() ? 'btn-secondary' : 'btn-primary'}`}
+            className={`btn send-btn ${running || !input.trim() ? 'btn-secondary' : 'btn-primary'}`}
             onClick={send}
-            disabled={busy || !input.trim()}
-            title={running ? 'You can send this when the research is done. Clear the text to stop it.' : undefined}
+            disabled={running || !input.trim()}
+            title={running ? 'You can send this when this answer is done. Clear the text to stop it.' : undefined}
             data-testid="chat-send"
           >
-            {busy && !running ? '…' : 'Send →'}
+            Send →
           </button>
         )}
       </div>

@@ -63,6 +63,7 @@ python -m evals check                                   # validate the labeled d
 python -m evals run evals/configs/*.toml --questions    # retrieval-only runs, compared
 python -m evals run evals/configs/baseline.toml --judge # + answers and faithfulness
 python -m evals run evals/configs/baseline.toml evals/configs/agent.toml --judge  # agent vs plain RAG
+python -m evals run evals/configs/{baseline,chat}.toml --judge  # /chat with one call vs its loop
 python -m evals run evals/configs/broad_{agent,agent_long,deep}.toml --judge --questions  # deep research vs agent
 python -m evals run evals/configs/broad_{agent,research,deep}.toml --judge --questions  # never / sometimes / always splits
 python -m evals compare evals/runs/A.json evals/runs/B.json
@@ -138,6 +139,12 @@ toggled off so RAG retrieval skips them without deleting chunks.
 
 ### Request flow for `POST /chat` (`chat_pipeline.py`)
 
+Answers come from sources only (documents, requested web results, what the user
+said), never from the model's own knowledge. If nothing is found, the reply says
+so and stops: no suggestions. The rule is `_SOURCES_ONLY`, always the first
+system message. `POST /chat/stream` is the same turn as NDJSON events (the
+dashboard uses it; the extension uses `/chat`); a stopped turn saves nothing.
+
 `main.post_chat` only validates the project, builds a `ChatDeps` from
 `main`'s module globals *per request* (so tests patching `main.embed`,
 `main.store`, `main.vstore`, `main.web_tools.web_search`, `main.chat_with_usage`,
@@ -154,10 +161,16 @@ which runs four steps an eval harness or agent loop can also call alone:
    `web_tools.web_search`; a `WebToolError` degrades to a note in the
    prompt, not a 500.
 2. **`build_prompt`** (pure, no I/O): refusal filtering, memory-hit and
-   chunk dedup, citation numbering, and all system-message text. Order: doc
-   chunks → web results → memory hits → recent history → user message. Doc
+   chunk dedup, citation numbering, and all system-message text. Order: rules →
+   doc chunks (or a note that none matched) → web results → memory hits → recent history → user message. Doc
    chunks and web results share one `[N]` numbering.
-3. **`generate`**: `llm.chat_with_usage` → `LLMResult(text, usage)`. Backend
+3. **`answer`**: `agent.run_agent` from an `agent.Start` (this prompt, its
+   citations, the search already done). One call when the first search was
+   enough; else the model calls `search_documents` in its own words, at most
+   `CHAT_MAX_STEPS` calls. No web tools and no researchers here: those are
+   Research. `_check_sources` is the sources-only rule in code: an answer that
+   cites nothing goes back to the model once, and one that cites only sources
+   that don't exist becomes `NOT_FOUND`. The LLM is `llm.chat_with_usage` → `LLMResult(text, usage)`. Backend
    is `ollama` or `openai_compatible`, fixed by `LLM_PROVIDER` at deploy time
    (`openai_compatible` covers OpenAI, Claude via Anthropic's
    OpenAI-compatible endpoint, Grok, Groq, DeepSeek, GitHub Models, etc.,
@@ -181,7 +194,8 @@ renders them and the passage dialog.
 A second answer path next to `/chat`. Instead of one retrieval and one LLM
 call, the model works in a loop: each step it replies with one JSON object,
 either `{"tool": ..., "args": {...}}` or `{"answer": ...}`. The loop runs the
-tool, sends the result back as the next message, and repeats. JSON in the
+tool, sends the result back as the next message, and repeats. An exact repeat
+of a call that gave a result is refused. JSON in the
 reply rather than a provider's native tool calling, so it works with every
 backend `llm.py` supports. Tools: `search_documents`
 (`chat_pipeline.retrieve_documents`, the document half of `retrieve`, split

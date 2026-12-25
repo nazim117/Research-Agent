@@ -355,17 +355,6 @@ body.pane-resizing * { user-select: none; }
   padding: 10px 0;
 }
 
-.typing-indicator {
-  display: flex; gap: 4px; align-items: center;
-  padding: 10px 0;
-}
-.dot {
-  width: 5px; height: 5px; border-radius: 50%;
-  background: var(--accent); animation: dotBounce 1.2s infinite;
-}
-.dot:nth-child(2) { animation-delay: 0.2s; }
-.dot:nth-child(3) { animation-delay: 0.4s; }
-
 .chat-input-area {
   padding: 12px 24px 18px;
   border-top: 1px solid var(--border-subtle);
@@ -630,10 +619,6 @@ body.pane-resizing * { user-select: none; }
 
 /* ─── Animations ──────────────────────────────────────────── */
 
-@keyframes dotBounce {
-  0%, 80%, 100% { transform: translateY(0); }
-  40% { transform: translateY(-5px); }
-}
 @keyframes slideUp {
   from { opacity: 0; transform: translateY(8px); }
   to   { opacity: 1; transform: translateY(0); }

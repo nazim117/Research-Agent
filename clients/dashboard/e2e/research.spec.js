@@ -5,6 +5,21 @@
 import { test, expect } from '@playwright/test';
 import { mockApi, FIXTURES } from './mocks.js';
 
+// A stream that never ends by itself: Playwright's mocks can't do that.
+const neverEnding = (page, path, events) => page.evaluate(([path, events]) => {
+  const real = window.fetch;
+  window.fetch = (url, opts) => {
+    if (!String(url).endsWith(path)) return real(url, opts);
+    const body = new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(events.map(e => JSON.stringify(e)).join('\n') + '\n'));
+        opts.signal.addEventListener('abort', () => { window.streamAborted = true; c.error(opts.signal.reason); });
+      },
+    });
+    return Promise.resolve(new Response(body));
+  };
+}, [path, events]);
+
 test.describe('research mode', () => {
 
   test.beforeEach(async ({ page }) => {
@@ -129,20 +144,7 @@ test.describe('research mode', () => {
   });
 
   test('Send becomes Stop while the agent works and the box is empty', async ({ page }) => {
-    // A stream that never ends by itself: Playwright's mocks can't do that.
-    await page.evaluate(events => {
-      const real = window.fetch;
-      window.fetch = (url, opts) => {
-        if (!String(url).endsWith('/research/stream')) return real(url, opts);
-        const body = new ReadableStream({
-          start(c) {
-            c.enqueue(new TextEncoder().encode(events.map(e => JSON.stringify(e)).join('\n') + '\n'));
-            opts.signal.addEventListener('abort', () => { window.researchAborted = true; c.error(opts.signal.reason); });
-          },
-        });
-        return Promise.resolve(new Response(body));
-      };
-    }, split);
+    await neverEnding(page, '/research/stream', split);
     const input = page.getByTestId('chat-input');
     const stop = page.getByTestId('chat-stop');
     await expect(stop).toHaveCount(0);
@@ -164,14 +166,33 @@ test.describe('research mode', () => {
     await expect(message).toContainText('You stopped this research.');
     await expect(message.getByTestId('agent-trace-summary')).toContainText('Stopped after 2 steps · 2 researchers · 1 search · 100 tokens');
     await expect(message.locator('.spin')).toHaveCount(0);
-    expect(await page.evaluate(() => window.researchAborted)).toBe(true);
+    expect(await page.evaluate(() => window.streamAborted)).toBe(true);
     await expect(page.getByTestId('chat-send')).toBeVisible();
   });
 
-  test('without research mode, messages still go to /chat', async ({ page }) => {
+  test('without research mode, chat shows its own steps and never the web', async ({ page }) => {
+    const urls = [];
+    page.on('request', r => { if (r.method() === 'POST') urls.push([r.url(), r.postDataJSON()]); });
     await page.getByTestId('chat-input').fill('What is the status?');
     await page.getByTestId('chat-input').press('Enter');
-    await expect(page.getByTestId('chat-message').last()).toContainText(FIXTURES.chatReply.reply);
-    await expect(page.getByTestId('agent-trace')).toHaveCount(0);
+    const message = page.getByTestId('chat-message').last();
+    await expect(message).toContainText(FIXTURES.chatReply.reply);
+    await expect(message.getByTestId('agent-trace-summary')).toContainText('Answered in 2 steps · 1 search · 120 tokens');
+    expect(urls).toHaveLength(1);
+    expect(urls[0][0]).toMatch(/\/api\/chat\/stream$/);
+    expect(urls[0][1].web_search).toBeUndefined();
+  });
+
+  test('a normal chat answer can be stopped too', async ({ page }) => {
+    await neverEnding(page, '/chat/stream', [
+      { type: 'step_start', step: 0, final: false },
+      { type: 'action', step: 0, thought: '', tool: 'search_documents', args: { query: 'status' } },
+    ]);
+    await page.getByTestId('chat-input').fill('status');
+    await page.getByTestId('chat-input').press('Enter');
+    await expect(page.getByTestId('agent-tool')).toContainText('status');
+    await page.getByTestId('chat-stop').click();
+    await expect(page.getByTestId('chat-message').last()).toContainText('You stopped this answer.');
+    expect(await page.evaluate(() => window.streamAborted)).toBe(true);
   });
 });

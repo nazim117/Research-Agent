@@ -28,6 +28,7 @@ import asyncio
 import json
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import (
@@ -1029,20 +1030,52 @@ async def delete_source(project_id: str, source: str):
 
 @app.post("/chat", response_model=ChatResponse)
 async def post_chat(req: ChatRequest) -> ChatResponse:
-    """Answer one user message using project-scoped memory, documents and
-    (if requested) web search.  The work happens in chat_pipeline.run_chat:
-    retrieve → build_prompt → generate → save.
+    """Answer one user message from the project's documents, this conversation
+    and (if requested) web search, and save the turn.  The work happens in
+    chat_pipeline.run_chat: retrieve → build_prompt → answer → save.
     """
     await _require_project(req.project_id)
+    return _chat_response(await _run_chat(req))
 
-    turn = await chat_pipeline.run_chat(
+
+@app.post("/chat/stream")
+async def post_chat_stream(req: ChatRequest):
+    """Same as /chat, but streams the steps as they happen, like
+    /research/stream.  Step 0 is the search done before the model is asked.
+    Closing the connection stops the turn, and then nothing of it is saved."""
+    await _require_project(req.project_id)
+
+    async def run(on_event: agent.OnEvent) -> dict:
+        turn = await _run_chat(req, on_event)
+        return {
+            **_chat_response(turn).model_dump(),
+            "stop_reason": turn.result.stop_reason,
+            "total_tokens": turn.result.usage.total_tokens,
+            "cost_usd": turn.result.cost_usd,
+        }
+
+    return _event_stream(run)
+
+
+async def _run_chat(req: ChatRequest, on_event: agent.OnEvent | None = None) -> chat_pipeline.ChatTurn:
+    return await chat_pipeline.run_chat(
         _chat_deps(),
         project_id=req.project_id,
         session_id=req.session_id,
         message=req.message,
         web_search=req.web_search,
+        limits=agent.AgentLimits(
+            max_steps=settings.chat_max_steps,
+            max_tokens=settings.research_max_tokens,
+            max_cost_usd=settings.research_max_cost_usd,
+            input_price_per_million=settings.llm_input_price_per_million,
+            output_price_per_million=settings.llm_output_price_per_million,
+        ),
+        on_event=on_event,
     )
 
+
+def _chat_response(turn: chat_pipeline.ChatTurn) -> ChatResponse:
     return ChatResponse(
         reply=turn.reply,
         citations=[
@@ -1050,6 +1083,36 @@ async def post_chat(req: ChatRequest) -> ChatResponse:
             for c in turn.citations
         ],
     )
+
+
+def _event_stream(run: Callable[[agent.OnEvent], Awaitable[dict]]) -> StreamingResponse:
+    """Stream the events of run(on_event) as newline-delimited JSON, then what
+    it returns as {"type": "done", ...}, or {"type": "error", "detail": ...}."""
+    queue: asyncio.Queue[dict | None] = asyncio.Queue()
+
+    async def work() -> None:
+        try:
+            result = await run(queue.put)
+            await queue.put({"type": "done", **result})
+        except Exception as exc:  # the response has started, so report errors in-band
+            logger.exception("event stream failed")
+            await queue.put({"type": "error", "detail": str(getattr(exc, "detail", exc))})
+        finally:
+            await queue.put(None)
+
+    async def lines():
+        # The work runs as a separate task feeding the queue, so a slow
+        # reader never blocks it.  If the client goes away (tab closed),
+        # this generator is closed and the task is cancelled: no more LLM
+        # calls are paid for an answer nobody will read.
+        task = asyncio.create_task(work())
+        try:
+            while (event := await queue.get()) is not None:
+                yield json.dumps(event) + "\n"
+        finally:
+            task.cancel()
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
 @app.post("/research", response_model=ResearchResponse)
@@ -1093,32 +1156,13 @@ async def post_research_stream(req: ResearchRequest):
     connection stops the run: that is what its Stop button does.
     """
     await _require_project(req.project_id)
-    queue: asyncio.Queue[dict | None] = asyncio.Queue()
-    tools, llm, limits = _research_setup(req, on_event=queue.put)
 
-    async def run() -> None:
-        try:
-            result = await agent.run_agent(req.message, tools, llm, limits, on_event=queue.put)
-            await queue.put({"type": "done", **_research_response(req, result).model_dump()})
-        except Exception as exc:  # the response has started, so report errors in-band
-            logger.exception("research stream failed")
-            await queue.put({"type": "error", "detail": str(getattr(exc, "detail", exc))})
-        finally:
-            await queue.put(None)
+    async def run(on_event: agent.OnEvent) -> dict:
+        tools, llm, limits = _research_setup(req, on_event)
+        result = await agent.run_agent(req.message, tools, llm, limits, on_event)
+        return _research_response(req, result).model_dump()
 
-    async def lines():
-        # The agent runs as a separate task feeding the queue, so a slow
-        # reader never blocks it.  If the client goes away (tab closed),
-        # this generator is closed and the task is cancelled: no more LLM
-        # calls are paid for an answer nobody will read.
-        task = asyncio.create_task(run())
-        try:
-            while (event := await queue.get()) is not None:
-                yield json.dumps(event) + "\n"
-        finally:
-            task.cancel()
-
-    return StreamingResponse(lines(), media_type="application/x-ndjson")
+    return _event_stream(run)
 
 
 def _research_setup(req: ResearchRequest, on_event: agent.OnEvent | None = None):
@@ -1135,7 +1179,7 @@ def _research_setup(req: ResearchRequest, on_event: agent.OnEvent | None = None)
         input_price_per_million=settings.llm_input_price_per_million,
         output_price_per_million=settings.llm_output_price_per_million,
     )
-    tools = agent.production_tools(
+    tools = chat_pipeline.production_tools(
         _chat_deps(), req.project_id, web=req.web_search,
         question=req.message, page_chars=settings.research_page_chars,
     )
@@ -1220,7 +1264,7 @@ async def post_deep_research(req: DeepResearchRequest) -> DeepResearchResponse:
         agent=researcher,
     )
     # Built from the user's own message: it decides which URLs may be opened.
-    tools = agent.production_tools(
+    tools = chat_pipeline.production_tools(
         _chat_deps(), req.project_id, web=req.web_search,
         question=req.message, page_chars=settings.research_page_chars,
     )

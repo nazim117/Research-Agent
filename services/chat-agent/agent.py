@@ -38,11 +38,15 @@
 # budget (estimated as "about as big as the last call").  Already over it, the
 # model still gets that final step: without an answer, all of it was wasted.
 #
+# /chat runs the same loop (chat_pipeline.run_chat), with fewer steps and only
+# the document search.  It starts from a conversation and the results of a
+# first search instead of from a bare question: see Start.
+#
 # Tools are passed in, not hard-coded, so production (documents + web) and
 # the eval harness (documents only, from a throwaway project) share the loop.
 #
-# Project isolation: tools are built for one project_id (see production_tools)
-# and every search they run is filtered by it.
+# Project isolation: tools are built for one project_id (see
+# chat_pipeline.production_tools) and every search they run is filtered by it.
 
 from __future__ import annotations
 
@@ -52,7 +56,6 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
-from typing import Any
 
 from fastapi import HTTPException
 
@@ -251,24 +254,6 @@ def read_page_tool(
     )
 
 
-def production_tools(
-    deps: Any, project_id: str, web: bool, question: str = "", page_chars: int = 12_000,
-) -> list[Tool]:
-    """The tools /research offers, bound to one project and one question.
-    deps is a chat_pipeline.ChatDeps; web (the user's toggle) adds web_search
-    and read_page."""
-    import chat_pipeline  # local import: chat_pipeline doesn't depend on agent
-
-    tools = [document_search_tool(
-        lambda q: chat_pipeline.retrieve_documents(deps, project_id, q),
-    )]
-    if web:
-        allowed = UrlAllowlist(question)
-        tools.append(web_search_tool(deps.web_search, allowed=allowed))
-        tools.append(read_page_tool(deps.web_fetch, allowed, page_chars))
-    return tools
-
-
 # ─── Limits and results ───────────────────────────────────────────────────────
 
 @dataclass
@@ -300,6 +285,20 @@ class Citation:
     source: str
     chunk_index: int
     text: str
+
+
+@dataclass
+class Start:
+    """Where a run begins, when that is not just a question (see /chat)."""
+    messages: list[dict]                 # instead of the system prompt and the question
+    citations: list[Citation] = field(default_factory=list)  # passages the messages show, [1] first
+    calls: list[tuple[str, dict]] = field(default_factory=list)   # (tool, args) already run
+    # Accept a reply in plain text as the answer.  In a conversation, models
+    # tend to write like the turns above, which are plain text.
+    plain_answers: bool = False
+    # What is wrong with an answer, for the model, or "" if nothing is.  It then
+    # gets one more step to do better; what it answers after that stands.
+    check: Callable[[str, list[Citation]], str] | None = None
 
 
 @dataclass
@@ -353,17 +352,36 @@ def all_steps(steps: list[AgentStep]) -> list[AgentStep]:
 
 # ─── The prompt ───────────────────────────────────────────────────────────────
 
-def system_prompt(tools: list[Tool], max_steps: int) -> str:
+def tool_instructions(tools: list[Tool]) -> str:
+    """How to use a tool or answer: the format parse_action reads."""
     tool_lines = "\n".join(f"- {t.description}" for t in tools)
     return (
-        "You are a research assistant.  You answer the user's question by "
-        "using tools to look things up, one step at a time.\n\n"
         "At every step, reply with exactly ONE JSON object and nothing else.  Either "
         "use a tool:\n"
         '  {"thought": "<why this step>", "tool": "<tool name>", "args": {...}}\n'
         "or give your final answer:\n"
         '  {"thought": "<why you can answer>", "answer": "<your answer>"}\n\n'
-        f"Tools:\n{tool_lines}\n\n"
+        f"Tools:\n{tool_lines}"
+    )
+
+
+def system_prompt(tools: list[Tool], max_steps: int) -> str:
+    newest = (
+        "5. For anything that changes over time, such as the latest version, compare "
+        "   the dates in the results and use the newest."
+    )
+    if any(t.name == "read_page" for t in tools):
+        newest += (
+            "  Search snippets and articles are often out of date.  So before you "
+            "   name a latest version, open the official page that lists the releases "
+            "   (the project's releases page, release notes or changelog) with "
+            "   read_page, and use the newest entry on it.  If you can't open one, "
+            "   say which source and date your answer rests on."
+        )
+    return (
+        "You are a research assistant.  You answer the user's question by "
+        "using tools to look things up, one step at a time.\n\n"
+        f"{tool_instructions(tools)}\n\n"
         "Rules:\n"
         "1. Tool results come back numbered, e.g. [1], [2].  Numbers never change "
         "   between steps.  Cite them in your answer, e.g. \"... in March [2].\"\n"
@@ -374,8 +392,7 @@ def system_prompt(tools: list[Tool], max_steps: int) -> str:
         "4. If the question asks about several things, look each of them up once "
         "   before you go into detail on any of them.  A short answer on every part "
         "   is better than a full answer on one.\n"
-        "5. For anything that changes over time, such as the latest version, compare "
-        "   the dates in the results and use the newest.\n"
+        f"{newest}\n"
         f"6. You have at most {max_steps} steps in total, so answer as soon as "
         "   you have enough."
     )
@@ -434,6 +451,30 @@ def _args(action: dict) -> dict:
     return {**beside, **inside} if isinstance(inside, dict) else beside
 
 
+def _plain_answer(action: dict | None, text: str) -> str:
+    """The answer in a reply that isn't in our JSON format, or "" when it looks
+    like a failed attempt at it.  JSON of another kind can be part of an answer."""
+    if action is not None and ("tool" in action or "answer" in action):
+        return ""
+    return "" if re.search(r'"(tool|answer)"\s*:', text) else text.strip()
+
+
+def _answer_text(action: dict) -> str:
+    """The answer in an {"answer": ...} object, also when the model put a whole
+    reply in our format inside the answer."""
+    answer = action["answer"]
+    while isinstance(answer, dict) and "answer" in answer:
+        answer = answer["answer"]
+    return str(answer)
+
+
+def _call_key(tool: str, args: dict) -> str:
+    """The same for two calls that ask for the same thing."""
+    same = {k: " ".join(v.split()).casefold() if k == "query" and isinstance(v, str) else v
+            for k, v in args.items()}
+    return json.dumps([tool, same], sort_keys=True)
+
+
 def _add(a: TokenUsage, b: TokenUsage) -> TokenUsage:
     return TokenUsage(
         a.prompt_tokens + b.prompt_tokens,
@@ -450,8 +491,10 @@ async def run_agent(
     llm: LLM,
     limits: AgentLimits | None = None,
     on_event: OnEvent | None = None,
+    start: Start | None = None,
 ) -> AgentResult:
     """Run the tool loop for one question.  Reads only: nothing is saved.
+    With `start`, begin from that conversation; it holds the question already.
 
     on_event, if given, is awaited at each milestone so a caller can show
     progress live (POST /research/stream does):
@@ -467,15 +510,20 @@ async def run_agent(
             await on_event(event)
 
     by_name = {t.name: t for t in tools}
-    messages: list[dict] = [
-        {"role": "system", "content": system_prompt(tools, limits.max_steps)},
-        {"role": "user", "content": question},
-    ]
-    numbers = _Numbers()
+    if start is None:
+        start = Start([
+            {"role": "system", "content": system_prompt(tools, limits.max_steps)},
+            {"role": "user", "content": question},
+        ])
+    messages = list(start.messages)
+    numbers = _Numbers(start.citations)
+    # Calls that gave a result.  A failed one may be tried again.
+    done = {_call_key(tool, args) for tool, args in start.calls}
     steps: list[AgentStep] = []
     usage = TokenUsage()             # this loop's own calls
     delegated = TokenUsage()         # its researchers' calls
     force_final = False
+    checked = start.check is None
 
     def result(answer: str, stop_reason: str) -> AgentResult:
         total = _add(usage, delegated)
@@ -515,6 +563,8 @@ async def run_agent(
             action = parse_action(reply.text)
         except ValueError:
             action = None
+        if start.plain_answers and (plain := _plain_answer(action, reply.text)):
+            action = {"answer": plain}
         if action is not None:
             step.thought = str(action.get("thought", ""))
             if "answer" not in action:
@@ -526,8 +576,17 @@ async def run_agent(
             })
 
         if action is not None and "answer" in action:
+            answer = _answer_text(action)
+            problem = "" if checked or final else start.check(answer, numbers.citations)
+            if problem:
+                checked = True
+                step.observation = trace_text(problem)
+                messages.append({"role": "user", "content": problem})
             await emit(step_done_event(step))
-            return result(str(action["answer"]), "answered")
+            if not problem:
+                return result(answer, "answered")
+            force_final = over_budget(_add(usage, reply.usage))
+            continue
 
         if final and action is None and reply.text.strip():
             # On the last step the model was told to answer.  If it answered
@@ -575,6 +634,13 @@ async def run_agent(
                 f"There is no tool called {action.get('tool')!r}.  "
                 f"Available tools: {', '.join(by_name)}."
             )
+        elif (key := _call_key(step.tool, step.args)) in done:
+            step.error = "repeated an earlier call, so it was not run"
+            observation = (
+                f"You already ran {step.tool} with exactly these arguments, and its results are "
+                "above.  Running it again gives nothing new.  Try different words or "
+                "another tool, or answer with what you have."
+            )
         else:
             try:
                 found = await by_name[step.tool].run(step.args)
@@ -592,6 +658,7 @@ async def run_agent(
                     "Try a different tool or query, or answer with what you have."
                 )
             else:
+                done.add(key)
                 if isinstance(found, Delegated):
                     step.parts = found.parts
                     delegated = _add(delegated, found.usage)
@@ -599,7 +666,7 @@ async def run_agent(
                 else:
                     observation = numbers.show(found, step.tool)
 
-        step.observation = observation[:_TRACE_CHARS]
+        step.observation = trace_text(observation)
         left = limits.max_steps - n
         messages.append({"role": "user", "content": (
             f"{observation}\n\n({left} step{'' if left == 1 else 's'} left, the last one for your answer.)"
@@ -623,10 +690,14 @@ def _rescue_text(text: str) -> str:
     except ValueError:
         return text.strip()
     if "answer" in action:
-        return str(action["answer"]).strip()
+        return _answer_text(action).strip()
     if "tool" in action:
         return ""
     return text.strip()
+
+
+def trace_text(observation: str) -> str:
+    return observation[:_TRACE_CHARS]
 
 
 def step_done_event(step: AgentStep) -> dict:
@@ -652,11 +723,11 @@ class _Numbers:
     """The citation number of every passage in a run.  A passage keeps its
     number when it is found again."""
 
-    def __init__(self) -> None:
-        self.citations: list[Citation] = []
-        self._refs: dict[tuple[str, str], int] = {}
+    def __init__(self, shown: list[Citation]) -> None:
+        self.citations: list[Citation] = list(shown)
+        self._refs: dict[tuple[str, str], int] = {(c.source, c.text): c.ref for c in shown}
         # Passages the model has read.  It hasn't read what a researcher cites.
-        self._shown: set[int] = set()
+        self._shown: set[int] = {c.ref for c in shown}
 
     def of(self, c: Source | Citation) -> int:
         key = (c.source, c.text)

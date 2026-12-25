@@ -85,7 +85,8 @@ async def test_researchers_cannot_split_again():
 
 async def test_one_question_is_refused_and_so_is_splitting_too_often():
     one = {"tool": "research_parts", "args": {"questions": ["What is Ant?", " What is Ant? "]}}
-    llm = fake_llm(one, SPLIT, SPLIT, {"answer": "ok"})
+    other = {"tool": "research_parts", "args": {"questions": ["What is Elk?", "What is Fox?"]}}
+    llm = fake_llm(one, SPLIT, other, {"answer": "ok"})
     r = await run(llm, deep=DeepLimits(max_questions=8, max_rounds=1))
     assert "at least two" in r.steps[0].error
     assert len(r.steps[1].parts) == 4

@@ -92,6 +92,17 @@ export const FIXTURES = {
  *     decisions, risks, briefing, standup }
  *   Each value replaces the entire default response body for that endpoint.
  */
+// A chat turn that the first search (step 0) was enough for.
+const chatEvents = ({ reply, citations }) => [
+  { type: 'step_start', step: 0, final: false },
+  { type: 'action', step: 0, thought: '', tool: 'search_documents', args: { query: 'the message' } },
+  { type: 'step_done', step: researchStep(0, { tool: 'search_documents', args: { query: 'the message' } }) },
+  { type: 'step_start', step: 1, final: false },
+  { type: 'action', step: 1, thought: 'The notes say it.', tool: null, args: {} },
+  { type: 'step_done', step: researchStep(1, { thought: 'The notes say it.' }) },
+  { type: 'done', reply, citations, stop_reason: 'answered', total_tokens: 120, cost_usd: null },
+];
+
 export async function mockApi(page, overrides = {}) {
   // Clear localStorage before each test so project selection doesn't bleed.
   // Mark onboarding as done: on a first visit the setup wizard opens over the
@@ -127,13 +138,12 @@ export async function mockApi(page, overrides = {}) {
     }
 
     // ── Chat ─────────────────────────────────────────────────────────────────
-    if (method === 'POST' && path === '/chat') {
-      return respond(overrides.chat ?? FIXTURES.chatReply);
-    }
-    if (method === 'POST' && path === '/research/stream') {
+    if (method === 'POST' && (path === '/chat/stream' || path === '/research/stream')) {
       // Newline-delimited JSON, one agent event per line.  Fulfilled in one
       // go: the dashboard parses it exactly as it would a live stream.
-      const events = overrides.researchEvents ?? FIXTURES.researchEvents;
+      const events = path === '/chat/stream'
+        ? overrides.chatEvents ?? chatEvents(overrides.chat ?? FIXTURES.chatReply)
+        : overrides.researchEvents ?? FIXTURES.researchEvents;
       return route.fulfill({
         status: 200,
         contentType: 'application/x-ndjson',

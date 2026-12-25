@@ -2,10 +2,18 @@
 #
 #   retrieve(deps, ...)      → ChatContext   reads only: history, memory, docs, web
 #   build_prompt(msg, ctx)   → Prompt        pure: no I/O, deterministic
-#   generate(deps, prompt)   → LLMResult     one LLM call
+#   answer(message, prompt)  → AgentResult   the LLM: one call, or a few in a loop
 #   save(deps, ...)                          the only step that writes memory
 #
-# run_chat() calls them in that order.  main.py's /chat route is a thin wrapper
+# Answers come from sources only: the user's documents, web results if they
+# were asked for, and what the user said in the conversation.  Never from what
+# the model knows itself (_SOURCES_ONLY).
+#
+# The first search always runs before the first LLM call, so a question it
+# finds the answer to costs one call.  If it wasn't enough, the model searches
+# the documents again in its own words, with the loop of agent.py.
+#
+# run_chat() calls them in that order.  main.py's /chat routes are thin wrappers
 # around run_chat(); an eval harness can call the steps individually (e.g.
 # score retrieval without an LLM call, or replay prompts without writing to
 # memory), and the /research agent (agent.py) runs retrieve_documents as a tool.
@@ -18,13 +26,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from fastapi import HTTPException
+
+import agent
+from deep_research import cited_refs
 from llm import LLMResult
 from rag import Chunk, Retriever
+from web_pages import UrlAllowlist
 from web_tools import WebToolError, dated_title
 
 logger = logging.getLogger("uvicorn.error")
@@ -81,6 +95,21 @@ async def retrieve_documents(deps: ChatDeps, project_id: str, query: str) -> lis
     return doc_chunks
 
 
+def production_tools(
+    deps: ChatDeps, project_id: str, web: bool, question: str = "", page_chars: int = 12_000,
+) -> list[agent.Tool]:
+    """The tools /research offers, bound to one project and one question.
+    web (the user's toggle) adds web_search and read_page."""
+    tools = [agent.document_search_tool(
+        lambda q: retrieve_documents(deps, project_id, q),
+    )]
+    if web:
+        allowed = UrlAllowlist(question)
+        tools.append(agent.web_search_tool(deps.web_search, allowed=allowed))
+        tools.append(agent.read_page_tool(deps.web_fetch, allowed, page_chars))
+    return tools
+
+
 async def retrieve(
     deps: ChatDeps,
     project_id: str,
@@ -118,7 +147,7 @@ async def retrieve(
             web_results = await deps.web_search(message, limit=5)
         except WebToolError as exc:
             # Degrade, don't fail the whole turn — the LLM can still answer
-            # from RAG/memory/its own knowledge, just without live results.
+            # from documents and memory, just without live results.
             web_search_error = str(exc)
 
     return ChatContext(
@@ -164,13 +193,43 @@ def _looks_like_refusal(text: str) -> bool:
     return any(m in low for m in _REFUSAL_MARKERS)
 
 
-@dataclass
-class PromptCitation:
-    """One numbered source in the prompt. ref matches the [N] the model cites."""
-    ref: int          # 1-based
-    source: str       # source label, or a URL for web results
-    chunk_index: int  # chunk position in the source document; 0 for web results
-    text: str         # the passage the model saw; title + snippet for web results
+_SOURCES_ONLY = (
+    "You answer questions from the user's own sources: the documents they added to "
+    "this project, web results when they are given below, and what the user said in "
+    "this conversation.\n\n"
+    "Rules:\n"
+    "1. Every fact in your answer must come from those sources.  Never use what you "
+    "know yourself, not even when you are sure of it or the user asks you to guess.\n"
+    "2. If the sources do not contain the answer, say in one or two sentences what you "
+    "could not find in them, and stop there.  Do not add general knowledge, guesses, "
+    "suggestions, options, or places to look.\n"
+    "3. If they answer only a part, answer that part and say which part is missing.\n"
+    "4. Cite the passages you use by number, e.g. [1].  Numbers in earlier messages "
+    "belong to earlier answers, so do not copy them.  Something you said earlier "
+    "without a number is not a source.\n"
+    "5. A greeting, thanks, or a request about the conversation itself (repeat, "
+    "shorten or translate something) needs no sources: just respond."
+)
+
+
+def loop_instructions(tools: list[agent.Tool], max_steps: int) -> str:
+    """What build_prompt adds when the model may search again."""
+    return (
+        f"{agent.tool_instructions(tools)}\n\n"
+        "The documents were already searched once, with the user's message as the query.  "
+        "What that found is below.\n"
+        "- If it answers the question, answer now.\n"
+        "- If it does not, search in other words before you say that something can't be "
+        "found.  Do the same when the message only makes sense with the conversation: "
+        "put what it refers to in the query.\n"
+        "- If the question is about several things, search for each one that is missing.\n"
+        "- Never repeat a search.\n"
+        f"- You have at most {max_steps} steps in total, the last one for your answer."
+    )
+
+
+# One numbered source in the prompt.  ref matches the [N] the model cites.
+PromptCitation = agent.Citation
 
 
 @dataclass
@@ -184,10 +243,11 @@ class Prompt:
     recent_count: int = 0
 
 
-def build_prompt(message: str, session_id: str, ctx: ChatContext) -> Prompt:
+def build_prompt(message: str, session_id: str, ctx: ChatContext, instructions: str = "") -> Prompt:
     """Turn retrieved context into the LLM message list.  Pure: no I/O.
 
-    Order: doc chunks → web results (or a search-failed note) → memory hits →
+    Order: the rules (with `instructions`, if any) → doc chunks (or a note that
+    there are none) → web results (or a search-failed note) → memory hits →
     recent history → the user message.  Doc chunks and web results share one
     citation numbering.
     """
@@ -215,7 +275,10 @@ def build_prompt(message: str, session_id: str, ctx: ChatContext) -> Prompt:
         if not (m["role"] == "assistant" and _looks_like_refusal(m["content"]))
     ]
 
-    messages: list[dict] = []
+    messages: list[dict] = [{
+        "role": "system",
+        "content": f"{_SOURCES_ONLY}\n\n{instructions}" if instructions else _SOURCES_ONLY,
+    }]
 
     # Inject relevant document chunks first (highest priority context).
     # Deduplicate by text content — the same chunk may appear multiple times
@@ -265,8 +328,7 @@ def build_prompt(message: str, session_id: str, ctx: ChatContext) -> Prompt:
                     "   by these excerpts, answer FROM these excerpts. The chunks "
                     "   ARE the data — they are not pointers to an external system.\n"
                     "2. Cite by reference number, e.g. [1], when you use information "
-                    "   from a chunk. You may also include the source label for "
-                    "   clarity, e.g. [1][notes.md].\n"
+                    "   from a chunk.\n"
                     "3. CRITICAL: If a chunk is present below, that information IS "
                     "   available to you. Do NOT claim it is missing, has not "
                     "   appeared, or that you cannot access it. Read the chunk and "
@@ -274,13 +336,21 @@ def build_prompt(message: str, session_id: str, ctx: ChatContext) -> Prompt:
                     "4. Never say 'it has not appeared in my knowledge base' or "
                     "   'I cannot retrieve' when the chunk is listed below.\n"
                     "5. If the excerpts truly do not contain the answer, say so "
-                    "   plainly.\n\n"
+                    "   plainly, and do not fill the gap with what you know.\n\n"
                     "--- PROJECT KNOWLEDGE ---\n"
                     f"{doc_lines}\n"
                     "--- END PROJECT KNOWLEDGE ---"
                 ),
             }
         )
+
+    else:
+        # Without this the model can't tell "nothing was found" from "nothing
+        # was searched", and answers as if there were no documents.
+        messages.append({
+            "role": "system",
+            "content": "The search of the user's documents found nothing that matches this message.",
+        })
 
     # Inject web search results, if the user asked for them.
     if web_results:
@@ -308,7 +378,7 @@ def build_prompt(message: str, session_id: str, ctx: ChatContext) -> Prompt:
                 "content": (
                     f"The user turned on web search for this message, but the search "
                     f"failed: {ctx.web_search_error}. Tell them the search didn't work, "
-                    "then answer as best you can without it."
+                    "then answer only what the other sources cover."
                 ),
             }
         )
@@ -338,11 +408,76 @@ def build_prompt(message: str, session_id: str, ctx: ChatContext) -> Prompt:
     )
 
 
-# ─── Step 3: generate ─────────────────────────────────────────────────────────
+# ─── Step 3: answer ───────────────────────────────────────────────────────────
 
-async def generate(deps: ChatDeps, prompt: Prompt) -> LLMResult:
-    """Send the prompt to the configured LLM (backend fixed at deploy time)."""
-    return await deps.llm(prompt.messages)
+_UNCITED = (
+    "Your answer cites no source, so check it before the user sees it.\n"
+    "- If it states facts from the excerpts, give it again with their numbers, e.g. [1].\n"
+    "- If it states facts that are not in the excerpts, search for them with "
+    "search_documents, or leave them out and say they were not found.\n"
+    "- If the message needs no sources (a greeting, or a request about this "
+    "conversation), or your answer says that nothing was found, give it again.\n"
+    "Reply with one JSON object, as before."
+)
+_NOTHING_FOUND = (
+    "No search has found anything yet, so there is no source for any fact and no number "
+    "to cite.\n"
+    "- If the message asks for information, use search_documents now with other words, "
+    "and name what the message refers to.\n"
+    "- If it needs no sources (a greeting, or a request about this conversation), give "
+    "the same answer again.\n"
+    "Reply with one JSON object, as before."
+)
+NOT_FOUND = "I could not find that in your sources."
+
+
+def _check_sources(text: str, citations: list[agent.Citation]) -> str:
+    """The rule to answer from sources only, checked in code: models that are
+    told so still state facts from memory.  An answer that cites nothing may be
+    fine (a greeting), so the model gets to look at it again, once."""
+    if {c.ref for c in citations}.intersection(cited_refs(text)):
+        return ""
+    return _UNCITED if citations else _NOTHING_FOUND
+
+
+async def answer(
+    message: str,
+    prompt: Prompt,
+    tools: list[agent.Tool],
+    llm: agent.LLM,
+    limits: agent.AgentLimits,
+    on_event: agent.OnEvent | None = None,
+) -> agent.AgentResult:
+    """The model's answer to a prompt built with loop_instructions().  Its
+    citations are those of the prompt, then what its own searches found."""
+    start = agent.Start(
+        prompt.messages, prompt.citations,
+        calls=[("search_documents", {"query": message})], plain_answers=True,
+        check=_check_sources,
+    )
+    result = await agent.run_agent(message, tools, llm, limits, on_event, start)
+    cited = set(cited_refs(result.answer))
+    if cited and not cited.intersection(c.ref for c in result.citations):
+        # Every source it names is made up, and then so is what they are for.
+        logger.warning("answer cites only sources that don't exist: %r", result.answer)
+        result.answer = NOT_FOUND
+    return result
+
+
+def _first_search_events(message: str, prompt: Prompt | None = None) -> list[dict]:
+    """The search retrieve() does, as a step 0 before the model's own steps:
+    the events for its start, or with a prompt, for its end."""
+    step = agent.AgentStep(step=0, tool="search_documents", args={"query": message})
+    if prompt is None:
+        return [
+            {"type": "step_start", "step": 0, "final": False},
+            {"type": "action", "step": 0, "thought": "", "tool": step.tool, "args": step.args},
+        ]
+    found = prompt.citations[: prompt.doc_chunk_count]
+    step.observation = agent.trace_text("\n\n".join(
+        f"[{c.ref}] source: {c.source} (chunk {c.chunk_index})\n{c.text}" for c in found
+    ) or "search_documents found nothing.")
+    return [agent.step_done_event(step)]
 
 
 # ─── Step 4: save ─────────────────────────────────────────────────────────────
@@ -390,7 +525,7 @@ class ChatTurn:
     """Result of one /chat turn, with the intermediate steps kept for evals."""
     reply: str
     citations: list[PromptCitation]
-    result: LLMResult
+    result: agent.AgentResult
     context: ChatContext
     prompt: Prompt
 
@@ -401,10 +536,25 @@ async def run_chat(
     session_id: str,
     message: str,
     web_search: bool = False,
+    limits: agent.AgentLimits | None = None,
+    on_event: agent.OnEvent | None = None,
 ) -> ChatTurn:
-    """retrieve → build_prompt → generate → save."""
+    """retrieve → build_prompt → answer → save.
+
+    on_event gets the events of agent.run_agent, with the first search as step 0.
+    """
+    limits = limits or agent.AgentLimits(max_steps=4)
+
+    async def emit(events: list[dict]) -> None:
+        if on_event is not None:
+            for event in events:
+                await on_event(event)
+
+    await emit(_first_search_events(message))
     ctx = await retrieve(deps, project_id, session_id, message, web_search)
-    prompt = build_prompt(message, session_id, ctx)
+    tools = production_tools(deps, project_id, web=False)
+    prompt = build_prompt(message, session_id, ctx, loop_instructions(tools, limits.max_steps))
+    await emit(_first_search_events(message, prompt))
 
     logger.info(
         "LLM prompt for project=%s session=%s: %d messages, roles=%s, "
@@ -419,21 +569,29 @@ async def run_chat(
     )
     logger.debug("LLM full messages: %s", prompt.messages)
 
-    result = await generate(deps, prompt)
+    result = await answer(message, prompt, tools, deps.llm, limits, on_event)
     logger.info(
-        "LLM usage for project=%s session=%s: prompt=%d completion=%d total=%d tokens",
+        "LLM usage for project=%s session=%s: steps=%d prompt=%d completion=%d total=%d tokens",
         project_id,
         session_id,
+        len(result.steps),
         result.usage.prompt_tokens,
         result.usage.completion_tokens,
         result.usage.total_tokens,
     )
+    if not result.answer.strip():
+        # Nothing to save or show: the turn failed, like any failed LLM call.
+        error = next((s.error for s in reversed(result.steps) if s.error), "the model gave no answer")
+        raise HTTPException(502, error)
 
-    await save(deps, project_id, session_id, message, ctx.query_vec, result.text, prompt.citations)
+    # Shielded, so that a client that leaves right now can't cut the turn in half.
+    await asyncio.shield(save(
+        deps, project_id, session_id, message, ctx.query_vec, result.answer, result.citations,
+    ))
 
     return ChatTurn(
-        reply=result.text,
-        citations=prompt.citations,
+        reply=result.answer,
+        citations=result.citations,
         result=result,
         context=ctx,
         prompt=prompt,
