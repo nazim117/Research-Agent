@@ -1158,7 +1158,7 @@ async def post_deep_research(req: DeepResearchRequest) -> DeepResearchResponse:
     await _require_project(req.project_id)
 
     researcher = agent.AgentLimits(
-        max_steps=settings.research_max_steps,
+        max_steps=settings.deep_research_max_steps,
         max_tokens=settings.research_max_tokens,
         input_price_per_million=settings.llm_input_price_per_million,
         output_price_per_million=settings.llm_output_price_per_million,

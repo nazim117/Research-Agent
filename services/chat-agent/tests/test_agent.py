@@ -125,6 +125,13 @@ async def test_citation_numbers_are_stable_across_steps():
     assert "[1] (already shown above)" in llm.calls[2][-1]["content"]
 
 
+async def test_the_model_is_told_how_many_steps_are_left():
+    llm = scripted(tool_call("a"), tool_call("b"), answer("x [1]"))
+    await run_agent(QUESTION, [search()], llm, AgentLimits(max_steps=3))
+    assert "(2 steps left" in llm.calls[1][-1]["content"]
+    assert "(1 step left" in llm.calls[2][-2]["content"]
+
+
 async def test_step_limit_forces_an_answer_on_the_last_step():
     llm = scripted(tool_call("a"), tool_call("b"), answer("best effort"))
     r = await run_agent(QUESTION, [search()], llm, AgentLimits(max_steps=3))
@@ -223,7 +230,7 @@ async def test_llm_error_stops_the_loop_cleanly():
 async def test_empty_search_says_so():
     llm = scripted(tool_call("zzz"), answer("not found"))
     await run_agent(QUESTION, [search(results=lambda q: [])], llm)
-    assert llm.calls[1][-1]["content"] == "search_documents found nothing."
+    assert llm.calls[1][-1]["content"].startswith("search_documents found nothing.")
 
 
 # ─── Production tools ─────────────────────────────────────────────────────────
