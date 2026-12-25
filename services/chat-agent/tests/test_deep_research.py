@@ -120,6 +120,12 @@ async def test_a_question_is_not_researched_twice():
     assert r.stop_reason == "complete" and len(r.findings) == 2
 
 
+async def test_a_copied_placeholder_is_not_a_question():
+    llm = fake_llm(gaps=['{"questions": [{"question": "...", "why": "a gap"}]}'])
+    r = await run_deep_research(QUESTION, [search_tool()], llm)
+    assert r.stop_reason == "complete" and len(r.findings) == 2
+
+
 async def test_researchers_run_at_the_same_time_within_the_limit():
     running = peak = 0
     inner = fake_llm(plan=questions(*"abcd"))
@@ -175,6 +181,14 @@ async def test_passages_of_a_researcher_that_was_cut_short_are_kept():
     r = await run_deep_research(QUESTION, [search_tool()], fake_llm(research=research, report="x [2]."))
     assert "passage about What is Pebble?" in [c.text for c in r.citations]
     assert "llm_error" in r.findings[1].error
+
+
+async def test_passages_of_a_researcher_that_forgot_to_cite_are_kept():
+    def research(question, step):
+        return json.dumps({"answer": "It is fast."}) if step == 2 and "Pebble" in question else None
+
+    r = await run_deep_research(QUESTION, [search_tool()], fake_llm(research=research, report="x [2]."))
+    assert [c.text for c in r.citations][1] == "passage about What is Pebble?" and r.uncited == []
 
 
 async def test_no_report_when_the_llm_is_down():
