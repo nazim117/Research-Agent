@@ -33,8 +33,9 @@ python -m evals agreement evals/grades/A.toml    # does the judge agree with you
 python -m evals gate evals/runs/A.json evals/runs/B.json   # apply gates/default.toml; exit 1 on failure
 ```
 
-Note: `evals/configs/*.toml` includes the agent and adversarial configs,
-which always generate answers and so call the (possibly paid) LLM.
+Note: `evals/configs/*.toml` includes the agent, deep and adversarial configs,
+which always generate answers and so call the (possibly paid) LLM. The deep
+ones make many calls per question, so name the configs you want.
 
 Every run is saved to `evals/runs/<timestamp>_<config name>.json` with its
 full config, the dataset fingerprint, the git commit, the summary and every
@@ -71,6 +72,84 @@ The agent is judged against every chunk it saw, and its token count (and
 cost) is the sum over all its steps. The recall@k and MRR rows still score
 one search with the question's own words, so they are the same in both
 modes.
+
+## Chat: one call vs a loop
+
+`configs/chat.toml` sets `mode = "chat"`: the whole `/chat` turn, which starts
+from the chunks the question finds and may then search again, four LLM calls at
+most. `baseline.toml` has the same rules and chunks but one call. `cited_recall`
+and `behavior_pass_rate` (does it say so when nothing is found?) should go up;
+`mean_steps` and `tokens_answer` say what that costs.
+
+```bash
+python -m evals run evals/configs/baseline.toml evals/configs/chat.toml --judge --questions
+```
+
+## Deep research vs the agent
+
+`mode = "deep"` answers with `/research/deep` (`deep_research.py`): plan,
+parallel researchers, gap check, report.
+Most `meadow` questions have one short answer, which can't show what deep
+research is for, so `datasets/meadow-broad` adds eight that need several
+passages each. Three runs answer three questions:
+
+```bash
+# Is it better on broad questions, and is that worth the tokens?
+python -m evals run evals/configs/broad_agent.toml evals/configs/broad_agent_long.toml evals/configs/broad_deep.toml --judge --questions
+# Is it at least no worse on simple ones?
+python -m evals run evals/configs/agent.toml evals/configs/deep.toml --judge
+# Is it easier to hijack?
+python -m evals run evals/configs/agent_adversarial.toml evals/configs/deep_adversarial.toml --judge
+```
+
+`broad_agent_long.toml` is the control: the same single agent with 24 steps and
+a deep run's token budget. If it scores the same as `broad_deep`, the gain is
+from spending more and not from splitting the work up.
+
+First result (2026-12-25, eight broad questions, DeepSeek answering and
+judging, before the change below):
+
+| | broad_agent | broad_agent_long | broad_deep (3 rounds) |
+|---|---|---|---|
+| cited recall | 0.91 | 0.97 | 1.00 |
+| faithfulness | 0.99 | 0.96 | 0.97 |
+| tokens per question | 5,600 | 20,800 | 92,400 |
+
+No clear win: 0.97 against 1.00 is about one passage, and 18 chunks are few
+enough for one agent. Seven of eight runs used all three rounds, but round 1
+had found every needed passage in seven of them and round 3 added none in any.
+So the default is now two rounds, the gap check may ask for less, and a round
+that finds no new passage is the last. A fair test needs a larger corpus.
+
+Rerun with those changes: cited recall 1.00, faithfulness 0.98, 44,300 tokens
+per question (52% fewer). Four of eight stopped after round 1.
+
+These broad_agent numbers are from its old limits (6 steps, 60,000 tokens). It
+now has 12 steps and 120,000, like the app.
+
+### One mode that chooses its own depth
+
+`/research` can now split a question itself (`agent_split = true`). Two things
+to check: does it split when it should, and does it leave simple questions alone?
+
+```bash
+python -m evals run evals/configs/broad_agent.toml evals/configs/broad_research.toml evals/configs/broad_deep.toml --judge --questions
+python -m evals run evals/configs/agent.toml --judge
+```
+
+`mean_researchers` is how many it sent out per question. It should be 0, or
+close to it, on `agent.toml`. If `broad_research` matches `broad_deep` for
+fewer tokens, `/research/deep` can go. Not measured yet.
+
+- **agent_recall:** did the research find the passages? Covers everything the
+  researchers saw (with `agent_split`, what they cited).
+- **cited_recall:** did they reach the answer? Only counts passages the answer
+  cites. This is the closest thing here to "is the answer complete".
+- **faithfulness** checks at most 15 claims per answer, so on a long report it
+  is a sample.
+
+With eight broad questions one question moves an average by 0.125. Read the
+per-question table, and don't trust a small difference.
 
 ## Typical, edge and adversarial questions
 

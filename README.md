@@ -56,7 +56,7 @@ natively for hot reload during development (see [Quick Start](#quick-start)):
 | chat-agent | `services/chat-agent/` | FastAPI backend for projects, chat, RAG, memory, web search, and transcript processing |
 | qdrant | Docker image `qdrant/qdrant` | Vector database for conversation and document embeddings |
 | embeddings | Docker image `ghcr.io/huggingface/text-embeddings-inference` | Bundled, purpose-built embedding server (BAAI/bge-base-en-v1.5) — always used for RAG/memory, regardless of which chat provider is active |
-| searxng | Docker image `searxng/searxng` | Self-hosted web search backend for the agent's optional web-search toggle — no API key required |
+| searxng | Docker image `searxng/searxng` | Self-hosted web search backend for Web Search in the dashboard — no API key required |
 | dashboard | `clients/dashboard/` | React UI on port 5173 — `npm run dev` for hot reload, or the Docker Compose service |
 | extension | `clients/extension/` | Chrome side panel for chatting and ingesting current pages |
 | ollama | host service (optional) | Only needed if you choose local chat in Settings > LLM Models — not used for embeddings |
@@ -210,7 +210,10 @@ The active API is served by `services/chat-agent/main.py`.
 | GET | `/projects/{project_id}/risks` | List transcript risks |
 | GET | `/projects/{project_id}/briefing` | Generate a project briefing |
 | GET | `/projects/{project_id}/sources` | List ingested sources |
-| POST | `/chat` | Chat with project memory and RAG |
+| POST | `/chat` | Chat with project memory and RAG; answers only from sources |
+| POST | `/chat/stream` | The same, with its steps as newline-delimited JSON |
+| POST | `/research` | One agent searches step by step, then answers. It sends out parallel researchers when a question has many parts |
+| POST | `/research/deep` | Always splits the question up: plans, researches the parts in parallel, checks for gaps and writes a report. Kept to compare with `/research` |
 | GET | `/memory/search` | Debug semantic conversation memory search |
 
 ## Configuration
@@ -365,6 +368,15 @@ cd clients/dashboard
 npm run lint
 ```
 
+## Branches
+
+- `dev` collects new work. Branch from it and open pull requests against it.
+- `main` holds only features that have been tested by hand. `dev` is merged
+  into `main` once its features have been tried out.
+
+CI runs for both branches. `main` is GitHub's default branch, so choose `dev`
+as the base when you open a pull request.
+
 ## Known Implementation Notes
 
 - `clients/dashboard/vite.config.js` proxies `/api` to `localhost:8080` for
@@ -388,7 +400,7 @@ npm run lint
   OpenAI-compatible provider (chosen explicitly in Settings; nothing is sent
   to a cloud provider until you configure one).
 - Web search defaults to a bundled, self-hosted SearXNG instance (no API key,
-  no third party) and only runs when explicitly turned on for a message;
+  no third party) and only runs when you turn on Web Search;
   Exa and Brave Search are opt-in alternatives. Only the engine you picked is
   used, so a failure never sends your queries to another one.
 - The research agent opens web pages only at public internet addresses, so a

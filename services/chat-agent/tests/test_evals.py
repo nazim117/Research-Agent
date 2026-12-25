@@ -23,7 +23,7 @@ from evals.dataset import (
     validate,
 )
 from evals.report import compare
-from evals.run_config import DEFAULT_DATASET, RunConfig, load_config
+from evals.run_config import DEFAULT_DATASET, EVALS_DIR, RunConfig, load_config
 from evals.runner import RunnerDeps, run_eval, save_run
 from llm import LLMResult, TokenUsage
 from vectors import Hit
@@ -318,10 +318,10 @@ async def test_run_eval_with_generation_and_judge(fake_embed):
     assert rec["questions"][2]["behavior"]["passed"] is True
     assert "behavior" not in rec["questions"][0], "'answer' questions need no behavior judge"
     # The answer prompt is production's build_prompt with exactly top_k chunks
-    # and no history: one knowledge system message, then the question.
+    # and no history: the rules, one knowledge message, the question.
     answer_prompt = calls[0]
-    assert [m["role"] for m in answer_prompt] == ["system", "user"]
-    assert answer_prompt[0]["content"].count("source: ") == 1
+    assert [m["role"] for m in answer_prompt] == ["system", "system", "user"]
+    assert answer_prompt[1]["content"].count("source: ") == 1
 
 
 async def test_saved_run_round_trips_into_compare(fake_embed, tmp_path):
@@ -416,7 +416,9 @@ async def test_run_eval_agent_mode(fake_embed):
             return LLMResult(json.dumps({"thought": "t", "tool": "search_documents", "args": {"query": word}}),
                              TokenUsage(100, 10, 110))
         if "parrots" in question:
-            return LLMResult("not json, and the final step is never reached", TokenUsage(100, 10, 110))
+            # Ignores "answer now" and asks for another search: stopped at the limit.
+            return LLMResult('{"thought": "t", "tool": "search_documents", "args": {"query": "seeds"}}',
+                             TokenUsage(100, 10, 110))
         return LLMResult('{"thought": "t", "answer": "From the notes [1]."}', TokenUsage(200, 20, 220))
 
     cfg = RunConfig(name="agent", mode="agent", generate=True, judge=True, chunk_size=60,
@@ -433,7 +435,87 @@ async def test_run_eval_agent_mode(fake_embed):
 
     s = rec["summary"]
     assert s["stop_reasons"] == {"answered": 2, "max_steps": 1}
-    assert s["mean_steps"] == 2.0 and s["mean_searches"] == 1.0
+    # q3 also makes the rescue call after its ignored final step: 2 + 2 + 3 steps.
+    assert s["mean_steps"] == pytest.approx(7 / 3) and s["mean_searches"] == 1.0
     assert s["agent_recall"] == 1.0 and s["answer_errors"] == 1
-    assert s["cost_answer_usd"] == pytest.approx((330 + 330 + 220) / 1e6)
+    assert s["cost_answer_usd"] == pytest.approx((330 + 330 + 330) / 1e6)
     assert "stop_reasons" in compare([rec])
+
+
+async def test_run_eval_chat_mode(fake_embed):
+    prompts = []
+
+    async def llm(messages):
+        prompts.append(messages)
+        reply = "In the notes [1]." if len(messages) > 3 else '{"tool": "search_documents", "args": {"query": "cats"}}'
+        return LLMResult(reply, TokenUsage(100, 10, 110))
+
+    cfg = load_config(EVALS_DIR / "configs" / "chat.toml")
+    cfg.chunk_size, cfg.chunk_overlap, cfg.top_k, cfg.recall_ks = 60, 10, 1, [1]
+    rec = await run_eval(cfg, RunnerDeps(vstore=FakeVectorStore(), llm=llm), dataset=TINY)
+    q1 = rec["questions"][0]
+    assert "PROJECT KNOWLEDGE" in prompts[0][1]["content"], "it starts from what the question finds"
+    assert q1["answer"] == "In the notes [1]." and q1["cited_recall"] == 1.0
+    assert [s["tool"] for s in q1["agent_steps"]] == ["search_documents", None]
+
+
+# ─── deep mode ────────────────────────────────────────────────────────────────
+
+async def test_run_eval_deep_mode(fake_embed):
+    seen_plan = []
+
+    async def llm(messages):
+        system, last = messages[0]["content"], messages[-1]["content"]
+        usage = TokenUsage(100, 10, 110)
+        if system.startswith("You plan research"):
+            seen_plan.append(last)
+            return LLMResult('{"questions": ["cats", "dogs walk"]}', usage)
+        if system.startswith("You check research"):
+            return LLMResult('{"questions": []}', usage)
+        if system.startswith("You write a research report"):
+            return LLMResult("From the notes [1].", usage)
+        if len(messages) == 2:
+            query = last.split("\n")[0]
+            return LLMResult(json.dumps({"tool": "search_documents", "args": {"query": query}}), usage)
+        return LLMResult('{"answer": "Found [1]."}', usage)
+
+    cfg = RunConfig(name="deep", mode="deep", generate=True, chunk_size=60, chunk_overlap=10,
+                    top_k=1, recall_ks=[1])
+    rec = await run_eval(cfg, RunnerDeps(vstore=FakeVectorStore(), llm=llm), dataset=TINY)
+
+    q1, q2, _q3 = rec["questions"]
+    assert all(d.source in seen_plan[0] for d in TINY.documents)
+    assert q1["answer"] == "From the notes [1]." and "answer_error" not in q1
+    assert q1["stop_reason"] == "complete" and len(q1["deep"]["findings"]) == 2
+    assert q1["usage_answer"]["total_tokens"] == 7 * 110, "every call is counted"
+    assert len(q1["context"]) == 2, "judged against what the report writer was given"
+    # Both researchers' passages were found; the report cites only the first.
+    assert q2["agent_recall"] == 1.0 and q1["cited_recall"] == 1.0 and q2["cited_recall"] == 0.0
+    assert rec["summary"]["mean_steps"] == 4.0
+    assert "cited_recall" in compare([rec])
+
+
+async def test_agent_mode_counts_what_its_researchers_did(fake_embed):
+    async def llm(messages):
+        last = messages[-1]["content"]
+        if messages[1]["content"].startswith("part "):
+            reply = '{"answer": "x [1]"}' if "results" in last else '{"tool": "search_documents", "args": {"query": "cats"}}'
+        elif "researchers found" in last:
+            reply = '{"answer": "From the notes [1]."}'
+        else:
+            reply = '{"tool": "research_parts", "args": {"questions": ["part a", "part b"]}}'
+        return LLMResult(reply, TokenUsage(100, 10, 110))
+
+    cfg = RunConfig(name="split", mode="agent", generate=True, chunk_size=60, chunk_overlap=10, top_k=1,
+                    recall_ks=[1], agent_split=True)
+    rec = await run_eval(cfg, RunnerDeps(vstore=FakeVectorStore(), llm=llm), dataset=TINY)
+    q1 = rec["questions"][0]
+    assert [s["tool"] for s in q1["agent_steps"]] == ["research_parts", *["search_documents", None] * 2, None]
+    assert q1["usage_answer"]["total_tokens"] == 660
+    assert rec["summary"]["mean_researchers"] == 2 and "mean_researchers" in compare([rec])
+
+
+def test_shipped_deep_configs_load():
+    for name in ("deep", "broad_agent", "broad_agent_long", "broad_research", "broad_deep", "deep_adversarial"):
+        cfg = load_config(EVALS_DIR / "configs" / f"{name}.toml")
+        assert cfg.generate and load_dataset(cfg.dataset).questions

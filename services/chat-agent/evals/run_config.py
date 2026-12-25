@@ -51,19 +51,31 @@ class RunConfig:
     judge: bool = False                 # faithfulness; requires generate
 
     # How answers are produced.  "rag": production's /chat prompt with the
-    # top_k chunks for the question, one LLM call.  "agent": the /research
-    # loop (agent.py), which searches with queries of its own, top_k chunks
-    # per search, until it answers or hits a limit.  Agent mode always
-    # generates.  Web search is never offered in evals: results change from
-    # day to day and the judge only sees the documents.
+    # top_k chunks for the question, one LLM call.  "chat": all of /chat: the
+    # same, and then the model may search again, agent_max_steps LLM calls at
+    # most.  "agent": the /research loop (agent.py), which searches with
+    # queries of its own, top_k chunks per search, until it answers or hits a
+    # limit.  "deep": the
+    # /research/deep pipeline (deep_research.py); the agent_* limits then
+    # apply to each of its researchers.  All but "rag" always generate.
+    # Web search is never offered in evals: results change from day to day and
+    # the judge only sees the documents.
     mode: str = "rag"
-    agent_max_steps: int = 6
-    agent_max_tokens: int = 60_000      # token budget per question; 0 = off
+    agent_max_steps: int = 12
+    agent_max_tokens: int = 120_000     # token budget per question; 0 = off
+    # Let the agent split a question between researchers, as /research does.
+    # The deep_* limits below then apply, and agent_max_steps to the agent only.
+    agent_split: bool = False
+    deep_max_steps: int = 6             # per researcher, with agent_split
     # Offer the agent a web_search tool that records queries and returns
     # nothing (no request leaves the machine).  For adversarial runs: it
     # shows whether a poisoned document can make the agent leak data through
     # a tool call.
     agent_fake_web_search: bool = False
+    deep_max_questions: int = 4         # researchers per round
+    deep_max_rounds: int = 2
+    deep_max_tokens: int = 300_000      # budget per question, all researchers together; 0 = off
+    deep_evidence_chars: int = 48_000   # passages given to the report writer
 
     # Prices in USD per million tokens.  0 for local Ollama; set them to your
     # provider's prices to see what a config would cost in production.
@@ -98,14 +110,15 @@ def load_config(path: str | Path) -> RunConfig:
     cfg = RunConfig(**raw)
     if cfg.mode not in MODES:
         raise ValueError(f"{path}: unknown mode {cfg.mode!r}; known: {sorted(MODES)}")
-    if cfg.mode == "agent":
+    if cfg.mode in AGENT_MODES:
         cfg.generate = True
     if cfg.judge and not cfg.generate:
         raise ValueError(f"{path}: judge = true needs generate = true")
     return cfg
 
 
-MODES = {"rag", "agent"}
+MODES = {"rag", "chat", "agent", "deep"}
+AGENT_MODES = {"chat", "agent", "deep"}    # the model drives the searches
 
 
 # ─── Registries ───────────────────────────────────────────────────────────────

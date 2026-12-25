@@ -2,11 +2,11 @@ name: CI - Extension
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "dev" ]
     paths:
       - 'clients/extension/**'
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "dev" ]
     paths:
       - 'clients/extension/**'
 

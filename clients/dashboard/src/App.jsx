@@ -4,7 +4,7 @@ import { CitedMarkdown, CitationList, PassageDialog } from './Citations.jsx';
 import {
   IconX, IconSettings, IconRefresh, IconUpload, IconLoader,
   IconSearch, IconBook, IconBot, IconClipboard, IconSun, IconCheck, IconAlert,
-  IconTrash, IconChevronLeft, IconChevronRight,
+  IconTrash, IconChevronLeft, IconChevronRight, IconGlobe, IconSparkles, IconStop,
 } from './icons.jsx';
 import SetupWizard, { STATUS_KEY as WIZARD_STATUS_KEY } from './wizard/SetupWizard.jsx';
 import SettingsPage from './settings/SettingsPage.jsx';
@@ -429,11 +429,183 @@ function LeftPane({ projectId, sourcesKey, onSourcesChange, setToast }) {
 
 const CHAT_SESSION_ID = 'default';
 
+// ─── Agent trace ───────────────────────────────────────────────────────────
+//
+// Shows what the agent behind /chat or /research is doing, step by step, the
+// way Claude Code shows its thinking and tool calls: each step's thought, the
+// tool it called with its query, and (on click) what the tool returned.  Expanded while the
+// agent works; folds into a one-line summary once the answer is in.
+//
+// For a question with many parts the agent can send out researchers, one per
+// part (tool research_parts).  That step then has `parts`, each with a
+// question and steps of its own.
+
+const TOOL_ICONS = { search_documents: IconSearch, web_search: IconGlobe, read_page: IconGlobe, research_parts: IconSparkles };
+
+// Fold one streamed event into a message's steps array.
+function applyAgentEvent(steps, event) {
+  // The agent waits for its researchers, so they belong to its last step.
+  if (event.type === 'parts') {
+    const parts = event.questions.map(question => ({ question, steps: [], running: true }));
+    return steps.with(-1, { ...steps.at(-1), parts });
+  }
+  if (event.part !== undefined) {
+    const { part: index, ...own } = event;
+    const step = steps.at(-1);
+    const part = step.parts[index];
+    const changed = event.type === 'part_done'
+      ? { ...part, running: false, error: event.error }
+      : { ...part, steps: applyAgentEvent(part.steps, own) };
+    return steps.with(-1, { ...step, parts: step.parts.with(index, changed) });
+  }
+  if (event.type === 'step_start') {
+    return [...steps, { step: event.step, status: 'thinking', final: event.final }];
+  }
+  return steps.map(s => {
+    if (event.type === 'action' && s.step === event.step) {
+      return { ...s, thought: event.thought, tool: event.tool, args: event.args,
+               status: event.tool ? 'running' : 'answering' };
+    }
+    if (event.type === 'step_done' && s.step === event.step.step) {
+      return { ...s, ...event.step, parts: s.parts, status: event.step.error ? 'error' : 'done' };
+    }
+    return s;
+  });
+}
+
+const isWorking = step => ['thinking', 'running', 'answering'].includes(step.status);
+
+// The run ended before these steps did: nothing is working on them any more.
+const haltSteps = steps => steps.map(s => ({
+  ...s,
+  status: isWorking(s) ? 'halted' : s.status,
+  parts: s.parts?.map(p => ({ ...p, running: false, halted: p.running, steps: haltSteps(p.steps) })),
+}));
+
+// Every step, including those of the researchers.
+const allSteps = steps => steps.flatMap(s => [s, ...(s.parts ?? []).flatMap(p => allSteps(p.steps))]);
+
+const countLabel = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+const STOP_LABELS = {
+  max_steps: 'hit the step limit',
+  budget: 'hit the token or cost limit',
+  llm_error: 'the model call failed',
+};
+
+function AgentTrace({ steps, running, stats, research }) {
+  const [open, setOpen] = useState(null);       // null = follow `running`
+  const expanded = open ?? running;
+  const every = allSteps(steps);
+  const searches = every.filter(s => ['search_documents', 'web_search'].includes(s.tool) && s.status !== 'error').length;
+  const researchers = steps.reduce((n, s) => n + (s.parts?.length ?? 0), 0);
+
+  let summary;
+  if (running) {
+    summary = `${research ? 'Researching' : 'Thinking'}… step ${every.length}`;
+  } else {
+    const verb = research ? 'Researched in' : 'Answered in';
+    summary = `${stats?.stop_reason === 'user' ? 'Stopped after' : verb} ${countLabel(every.length, 'step', 'steps')}`;
+    if (researchers) summary += ` · ${countLabel(researchers, 'researcher', 'researchers')}`;
+    summary += ` · ${countLabel(searches, 'search', 'searches')}`;
+    if (stats?.total_tokens) summary += ` · ${stats.total_tokens.toLocaleString()} tokens`;
+    if (stats?.cost_usd != null) summary += ` · $${stats.cost_usd.toFixed(4)}`;
+  }
+  const stopLabel = !running && stats && STOP_LABELS[stats.stop_reason];
+
+  return (
+    <div className="agent-trace" data-testid="agent-trace">
+      <button
+        type="button"
+        className="agent-trace-summary"
+        onClick={() => setOpen(!expanded)}
+        aria-expanded={expanded}
+        data-testid="agent-trace-summary"
+      >
+        {running ? <IconLoader className="spin" /> : <IconSparkles />}
+        <span>{summary}</span>
+        {stopLabel && <span className="agent-trace-stop">· stopped: {stopLabel}</span>}
+        {expanded ? <IconChevronLeft className="agent-trace-chevron open" /> : <IconChevronRight className="agent-trace-chevron" />}
+      </button>
+      {expanded && (
+        <ol className="agent-steps">
+          {steps.map(s => <AgentStepRow key={s.step} step={s} />)}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+function AgentStepRow({ step }) {
+  const ToolIcon = TOOL_ICONS[step.tool] ?? IconSearch;
+  const working = isWorking(step);
+  return (
+    <li className={`agent-step ${step.status}`} data-testid="agent-step">
+      <span className="agent-step-marker" aria-hidden="true" />
+      <div className="agent-step-body">
+        {step.thought
+          ? <div className="agent-thought" data-testid="agent-thought">{step.thought}</div>
+          : step.status === 'thinking' && <div className="agent-thought muted">{step.final ? 'Writing the answer…' : 'Thinking…'}</div>}
+        {step.tool && (
+          <div className="agent-tool" data-testid="agent-tool">
+            <ToolIcon />
+            <code>{step.tool}</code>
+            {step.args?.query && <span className="agent-tool-arg">“{step.args.query}”</span>}
+            {step.args?.url && <span className="agent-tool-arg">{step.args.url}</span>}
+            {working && <IconLoader className="spin" />}
+          </div>
+        )}
+        {step.parts?.length > 0 && (
+          <ul className="agent-parts">
+            {step.parts.map((p, i) => <AgentPartRow key={i} part={p} />)}
+          </ul>
+        )}
+        {!step.tool && step.status === 'answering' && <div className="agent-thought muted">Writing the answer…</div>}
+        {step.observation && (
+          <details className="agent-observation">
+            <summary>Result</summary>
+            <pre>{step.observation}</pre>
+          </details>
+        )}
+        {step.error && <div className="agent-step-error">{step.error}</div>}
+      </div>
+    </li>
+  );
+}
+
+const SpinningLoader = () => <IconLoader className="spin" />;
+
+function AgentPartRow({ part }) {
+  const last = part.steps.at(-1);
+  const doing = last?.args?.query ?? last?.args?.url;
+  let PartIcon = IconCheck;
+  if (part.running) PartIcon = SpinningLoader;
+  else if (part.halted) PartIcon = IconStop;
+  else if (part.error) PartIcon = IconAlert;
+  return (
+    <li className="agent-part" data-testid="agent-part">
+      <details>
+        <summary>
+          <PartIcon />
+          <span className="agent-part-question">{part.question}</span>
+          <span className="agent-part-count">{countLabel(part.steps.length, 'step', 'steps')}</span>
+        </summary>
+        <ol className="agent-steps">
+          {part.steps.map(s => <AgentStepRow key={s.step} step={s} />)}
+        </ol>
+      </details>
+      {part.running && doing && <div className="agent-part-doing">{doing}</div>}
+      {part.error && <div className="agent-step-error">{part.error}</div>}
+    </li>
+  );
+}
+
 function ChatPane({ projectId }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [webSearchEnabled, setWebSearchEnabled] = useState(false);
+  const [researchEnabled, setResearchEnabled] = useState(false);
+  // The AbortController of the answer being worked on, if any.
+  const [running, setRunning] = useState(null);
   const [openCitation, setOpenCitation] = useState(null);
   const bottomRef = useRef(null);
 
@@ -446,23 +618,57 @@ function ChatPane({ projectId }) {
     return () => { cancelled = true; };
   }, [projectId]);
 
+  // Leaving the project stops the work: nobody would see the answer.
+  useEffect(() => () => running?.abort(), [projectId, running]);
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
+  // An assistant message that fills in as the agent streams its steps, then
+  // gets the answer.  The server saves the question and the answer, but not the
+  // steps, and nothing of a run that was stopped.
   async function send() {
     const text = input.trim();
-    if (!text || busy || !projectId) return;
+    if (!text || running || !projectId) return;
+    const research = researchEnabled;
+    const id = Date.now();
+    const controller = new AbortController();
     setInput('');
-    setBusy(true);
-    setMessages(prev => [...prev, { role: 'user', content: text }]);
+    setRunning(controller);
+    setMessages(prev => [
+      ...prev,
+      { role: 'user', content: text },
+      { id, role: 'assistant', content: '', steps: [], running: true, research },
+    ]);
+    const update = fn => setMessages(prev => prev.map(m => (m.id === id ? fn(m) : m)));
+    const onEvent = event => update(m => ({ ...m, steps: applyAgentEvent(m.steps, event) }));
     try {
-      const res = await api.chat(projectId, CHAT_SESSION_ID, text, webSearchEnabled);
-      setMessages(prev => [...prev, { role: 'assistant', content: res.reply, citations: res.citations ?? [] }]);
+      const done = research
+        ? await api.researchStream(projectId, CHAT_SESSION_ID, text, onEvent, controller.signal)
+        : await api.chatStream(projectId, CHAT_SESSION_ID, text, onEvent, controller.signal);
+      update(m => ({
+        ...m,
+        running: false,
+        content: (research ? done.answer : done.reply) || 'I stopped before finding an answer.',
+        citations: done.citations ?? [],
+        stats: { total_tokens: done.total_tokens, cost_usd: done.cost_usd, stop_reason: done.stop_reason },
+      }));
     } catch (err) {
-      setMessages(prev => [...prev, { role: 'assistant', content: `⚠ Error: ${err.message}` }]);
+      const stopped = controller.signal.aborted;
+      update(m => ({
+        ...m,
+        running: false,
+        steps: haltSteps(m.steps),
+        content: stopped ? `You stopped this ${research ? 'search' : 'answer'}.` : `⚠ Error: ${err.message}`,
+        stats: stopped && {
+          stop_reason: 'user',
+          // What the finished steps used.  A call that was cut off isn't in it.
+          total_tokens: allSteps(m.steps).reduce((n, s) => n + (s.prompt_tokens ?? 0) + (s.completion_tokens ?? 0), 0),
+        },
+      }));
     } finally {
-      setBusy(false);
+      setRunning(null);
     }
   }
 
@@ -482,7 +688,7 @@ function ChatPane({ projectId }) {
   return (
     <div className="chat-pane">
       <div className="chat-messages">
-        {messages.length === 0 && !busy && (
+        {messages.length === 0 && (
           <div className="chat-empty-state chat-empty-inline">
             <div className="chat-empty-icon"><IconBot /></div>
             <div className="chat-empty-text">Hey! Ask me anything about this project.</div>
@@ -493,38 +699,33 @@ function ChatPane({ projectId }) {
         {messages.map((m, i) => (
           <div key={i} className={`message ${m.role === 'user' ? 'user' : ''}`}>
             <div className={`bubble ${m.role === 'user' ? 'user' : 'ai'}`} data-testid={m.role === 'user' ? 'chat-message-user' : 'chat-message'}>
-              <div className="prose">
-                <CitedMarkdown text={m.content} citations={m.citations} onOpen={setOpenCitation} />
-              </div>
+              {m.steps && <AgentTrace steps={m.steps} running={m.running} stats={m.stats} research={m.research} />}
+              {m.content && (
+                <div className="prose">
+                  <CitedMarkdown text={m.content} citations={m.citations} onOpen={setOpenCitation} />
+                </div>
+              )}
               {m.citations?.length > 0 && (
                 <CitationList citations={m.citations} onOpen={setOpenCitation} />
               )}
             </div>
           </div>
         ))}
-
-        {busy && (
-          <div className="message">
-            <div className="typing-indicator">
-              <div className="dot" />
-              <div className="dot" />
-              <div className="dot" />
-            </div>
-          </div>
-        )}
         <div ref={bottomRef} />
       </div>
 
       <div className="chat-input-area">
         <button
           type="button"
-          className={`btn btn-sm web-search-toggle ${webSearchEnabled ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setWebSearchEnabled(v => !v)}
-          aria-pressed={webSearchEnabled}
-          title={webSearchEnabled ? 'Web search is on for the next message' : 'Turn on web search for the next message'}
-          data-testid="chat-web-search-toggle"
+          className={`btn btn-sm research-toggle ${researchEnabled ? 'btn-primary' : 'btn-secondary'}`}
+          onClick={() => setResearchEnabled(v => !v)}
+          aria-pressed={researchEnabled}
+          title={researchEnabled
+            ? 'Web Search is on: an agent searches your documents and the web before it answers'
+            : 'Web Search is off: answers come from your documents only'}
+          data-testid="chat-research-toggle"
         >
-          🌐 Web search
+          <IconGlobe /> Web Search
         </button>
         <textarea
           className="chat-textarea"
@@ -533,17 +734,28 @@ function ChatPane({ projectId }) {
           onKeyDown={handleKey}
           placeholder="Ask anything… (Enter to send, Shift+Enter for newline)"
           rows={1}
-          disabled={busy}
           data-testid="chat-input"
         />
-        <button
-          className={`btn send-btn ${busy || !input.trim() ? 'btn-secondary' : 'btn-primary'}`}
-          onClick={send}
-          disabled={busy || !input.trim()}
-          data-testid="chat-send"
-        >
-          {busy ? '…' : 'Send →'}
-        </button>
+        {running && !input.trim() ? (
+          <button
+            className="btn send-btn btn-secondary"
+            onClick={() => running.abort()}
+            title="Stop"
+            data-testid="chat-stop"
+          >
+            <IconStop /> Stop
+          </button>
+        ) : (
+          <button
+            className={`btn send-btn ${running || !input.trim() ? 'btn-secondary' : 'btn-primary'}`}
+            onClick={send}
+            disabled={running || !input.trim()}
+            title={running ? 'You can send this when this answer is done. Clear the text to stop it.' : undefined}
+            data-testid="chat-send"
+          >
+            Send →
+          </button>
+        )}
       </div>
 
       {openCitation && (

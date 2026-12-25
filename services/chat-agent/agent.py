@@ -20,29 +20,42 @@
 # common design, an API's native tool calling, would need llm.py to support
 # each provider's tool format.
 #
+# How deep to go is also the model's choice.  For a question with many parts,
+# production offers one more tool, research_parts (deep_research.py): several
+# researchers, each a loop like this one, work on the parts at the same time,
+# and this loop gets their answers back as one observation.
+#
 # Limits, because a loop can run forever and every turn costs tokens:
-#   - max_steps:  at most this many LLM calls.  The last one is told to answer.
+#   - max_steps:  at most this many LLM calls.  The last one is told to answer;
+#                 if it still doesn't, one rescue call with tools off asks for
+#                 the answer in plain text (so a run can make max_steps + 1 calls).
 #   - max_tokens: a token budget across all calls.  Works with every provider.
+#   - max_total_tokens: the same once the work was split up, researchers included.
 #   - max_cost_usd: a dollar budget, enforced only when prices are known.
 # Budgets are checked AFTER each call (you can't know a call's cost before it
-# runs), so one call can overshoot.  To leave room for an answer, the loop
+# runs), so a run can overshoot.  To leave room for an answer, the loop
 # forces the final step early when the next call would likely cross the
-# budget (estimated as "about as big as the last call").
+# budget (estimated as "about as big as the last call").  Already over it, the
+# model still gets that final step: without an answer, all of it was wasted.
+#
+# /chat runs the same loop (chat_pipeline.run_chat), with fewer steps and only
+# the document search.  It starts from a conversation and the results of a
+# first search instead of from a bare question: see Start.
 #
 # Tools are passed in, not hard-coded, so production (documents + web) and
 # the eval harness (documents only, from a throwaway project) share the loop.
 #
-# Project isolation: tools are built for one project_id (see production_tools)
-# and every search they run is filtered by it.
+# Project isolation: tools are built for one project_id (see
+# chat_pipeline.production_tools) and every search they run is filtered by it.
 
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
-from typing import Any
 
 from fastapi import HTTPException
 
@@ -53,6 +66,8 @@ from web_tools import WebToolError, dated_title
 logger = logging.getLogger("uvicorn.error")
 
 LLM = Callable[[list[dict]], Awaitable[LLMResult]]
+# Progress callback: receives one event dict per milestone (see run_agent).
+OnEvent = Callable[[dict], Awaitable[None]]
 
 # How much of a tool result the step trace keeps (the model sees all of it).
 _TRACE_CHARS = 500
@@ -72,14 +87,16 @@ class Source:
 
 class ToolError(Exception):
     """A tool failure the model should see and can work around (e.g. web
-    search is down).  Anything else is a bug and propagates."""
+    search is down, or a bad argument).  The loop also turns any other
+    exception from a tool into an observation (and logs it), so one broken
+    tool call never throws away the steps already done."""
 
 
 @dataclass
 class Tool:
     name: str
     description: str                                  # shown to the model, args included
-    run: Callable[[dict], Awaitable[list[Source]]]
+    run: Callable[[dict], Awaitable[list[Source] | Delegated]]
 
 
 def _query_arg(args: dict) -> str:
@@ -106,6 +123,10 @@ def document_search_tool(search: Callable[[str], Awaitable[list]]) -> Tool:
     )
 
 
+# Failed searches in a row after which web_search stops asking the engine.
+_MAX_SEARCH_FAILURES = 2
+
+
 def web_search_tool(
     search: Callable[..., Awaitable[list[dict]]],
     limit: int = 5,
@@ -113,12 +134,29 @@ def web_search_tool(
 ) -> Tool:
     """Web search.  search(query, limit=...) is web_tools.web_search or a
     stand-in.  Every URL found is added to `allowed`, so that read_page may
-    open it."""
+    open it.
+
+    An engine that blocks us keeps doing so for minutes to hours, and more
+    requests make that longer.  So after a few failures in a row the tool
+    gives up for the rest of the run.  Deep research shares one tool between
+    its researchers, so there they all stop.
+    """
+    failures = 0
+
     async def run(args: dict) -> list[Source]:
+        nonlocal failures
+        query = _query_arg(args)
+        if failures >= _MAX_SEARCH_FAILURES:
+            raise ToolError(
+                "web search is not working, so don't use it again.  Read pages you "
+                "already have the URL of, or answer with what you have"
+            )
         try:
-            results = await search(_query_arg(args), limit=limit)
+            results = await search(query, limit=limit)
         except WebToolError as exc:
+            failures += 1
             raise ToolError(f"web search failed: {exc}") from exc
+        failures = 0
         if allowed is not None:
             for r in results:
                 allowed.add(r.get("url", ""))
@@ -216,30 +254,14 @@ def read_page_tool(
     )
 
 
-def production_tools(
-    deps: Any, project_id: str, web: bool, question: str = "", page_chars: int = 12_000,
-) -> list[Tool]:
-    """The tools /research offers, bound to one project and one question.
-    deps is a chat_pipeline.ChatDeps; web (the user's toggle) adds web_search
-    and read_page."""
-    import chat_pipeline  # local import: chat_pipeline doesn't depend on agent
-
-    tools = [document_search_tool(
-        lambda q: chat_pipeline.retrieve_documents(deps, project_id, q),
-    )]
-    if web:
-        allowed = UrlAllowlist(question)
-        tools.append(web_search_tool(deps.web_search, allowed=allowed))
-        tools.append(read_page_tool(deps.web_fetch, allowed, page_chars))
-    return tools
-
-
 # ─── Limits and results ───────────────────────────────────────────────────────
 
 @dataclass
 class AgentLimits:
-    max_steps: int = 6
-    max_tokens: int = 60_000          # across every call in the run; 0 = no token budget
+    max_steps: int = 12
+    max_tokens: int = 60_000          # across every call of this loop; 0 = no token budget
+    # With the tokens of the researchers it sent out.  Only applies once it did.
+    max_total_tokens: int = 0         # 0 = no such budget
     max_cost_usd: float = 0.0         # 0 = no dollar budget (also off when prices are 0)
     input_price_per_million: float = 0.0
     output_price_per_million: float = 0.0
@@ -266,6 +288,41 @@ class Citation:
 
 
 @dataclass
+class Start:
+    """Where a run begins, when that is not just a question (see /chat)."""
+    messages: list[dict]                 # instead of the system prompt and the question
+    citations: list[Citation] = field(default_factory=list)  # passages the messages show, [1] first
+    calls: list[tuple[str, dict]] = field(default_factory=list)   # (tool, args) already run
+    # Accept a reply in plain text as the answer.  In a conversation, models
+    # tend to write like the turns above, which are plain text.
+    plain_answers: bool = False
+    # What is wrong with an answer, for the model, or "" if nothing is.  It then
+    # gets one more step to do better; what it answers after that stands.
+    check: Callable[[str, list[Citation]], str] | None = None
+
+
+@dataclass
+class Part:
+    """One part of a question, worked on by a researcher of its own."""
+    question: str
+    answer: str = ""                 # numbered like the citations of the whole run
+    error: str | None = None         # set when there is no answer
+    steps: list[AgentStep] = field(default_factory=list)
+
+
+@dataclass
+class Delegated:
+    """What a tool returns when agents of its own did the work.
+
+    write(number) is the text for the model.  It calls number(citation) for
+    every passage it cites, to get the [N] that passage has in this run.
+    """
+    write: Callable[[Callable[[Citation], int]], str]
+    parts: list[Part]
+    usage: TokenUsage
+
+
+@dataclass
 class AgentStep:
     step: int
     thought: str = ""
@@ -273,7 +330,8 @@ class AgentStep:
     args: dict = field(default_factory=dict)
     observation: str = ""            # what the model was told (cut to _TRACE_CHARS)
     error: str | None = None
-    usage: TokenUsage = field(default_factory=TokenUsage)
+    usage: TokenUsage = field(default_factory=TokenUsage)      # without its parts
+    parts: list[Part] = field(default_factory=list)            # when it split the work up
 
 
 @dataclass
@@ -283,23 +341,47 @@ class AgentResult:
     stop_reason: str
     citations: list[Citation]
     steps: list[AgentStep]
-    usage: TokenUsage
+    usage: TokenUsage                # researchers included
     cost_usd: float | None
+
+
+def all_steps(steps: list[AgentStep]) -> list[AgentStep]:
+    """The steps, each followed by those of the researchers it sent out."""
+    return [s for step in steps for s in (step, *(s for p in step.parts for s in all_steps(p.steps)))]
 
 
 # ─── The prompt ───────────────────────────────────────────────────────────────
 
-def system_prompt(tools: list[Tool], max_steps: int) -> str:
+def tool_instructions(tools: list[Tool]) -> str:
+    """How to use a tool or answer: the format parse_action reads."""
     tool_lines = "\n".join(f"- {t.description}" for t in tools)
     return (
-        "You are a research assistant.  You answer the user's question by "
-        "using tools to look things up, one step at a time.\n\n"
         "At every step, reply with exactly ONE JSON object and nothing else.  Either "
         "use a tool:\n"
         '  {"thought": "<why this step>", "tool": "<tool name>", "args": {...}}\n'
         "or give your final answer:\n"
         '  {"thought": "<why you can answer>", "answer": "<your answer>"}\n\n'
-        f"Tools:\n{tool_lines}\n\n"
+        f"Tools:\n{tool_lines}"
+    )
+
+
+def system_prompt(tools: list[Tool], max_steps: int) -> str:
+    newest = (
+        "5. For anything that changes over time, such as the latest version, compare "
+        "   the dates in the results and use the newest."
+    )
+    if any(t.name == "read_page" for t in tools):
+        newest += (
+            "  Search snippets and articles are often out of date.  So before you "
+            "   name a latest version, open the official page that lists the releases "
+            "   (the project's releases page, release notes or changelog) with "
+            "   read_page, and use the newest entry on it.  If you can't open one, "
+            "   say which source and date your answer rests on."
+        )
+    return (
+        "You are a research assistant.  You answer the user's question by "
+        "using tools to look things up, one step at a time.\n\n"
+        f"{tool_instructions(tools)}\n\n"
         "Rules:\n"
         "1. Tool results come back numbered, e.g. [1], [2].  Numbers never change "
         "   between steps.  Cite them in your answer, e.g. \"... in March [2].\"\n"
@@ -307,10 +389,54 @@ def system_prompt(tools: list[Tool], max_steps: int) -> str:
         "   say plainly that you could not find it.\n"
         "3. If a search finds nothing useful, try different words.  Never repeat "
         "   a query you already ran.\n"
-        f"4. You have at most {max_steps} steps in total, so answer as soon as "
+        "4. If the question asks about several things, look each of them up once "
+        "   before you go into detail on any of them.  A short answer on every part "
+        "   is better than a full answer on one.\n"
+        f"{newest}\n"
+        f"6. You have at most {max_steps} steps in total, so answer as soon as "
         "   you have enough."
     )
 
+
+# How much of one earlier message the agent gets.  It is sent again with every
+# step, and an earlier answer can be a long report.
+_EARLIER_CHARS = 1_500
+
+
+def after_conversation(question: str, tools: list[Tool], max_steps: int, earlier: list[dict]) -> Start | None:
+    """Where to begin when the question follows on from earlier messages
+    ({"role", "content"}, oldest first), or None when there are none.
+
+    They go in one message instead of as turns of their own: their answers are
+    plain text, and models copy that format instead of replying in JSON.
+    """
+    if not earlier:
+        return None
+    lines = []
+    for m in earlier:
+        text = m["content"]
+        if len(text) > _EARLIER_CHARS:
+            text = text[:_EARLIER_CHARS] + " (cut off here)"
+        lines.append(f"{'User' if m['role'] == 'user' else 'You'}: {text}")
+    return Start([
+        {"role": "system", "content": system_prompt(tools, max_steps)},
+        {"role": "user", "content": (
+            "Earlier in this conversation:\n\n" + "\n\n".join(lines) + "\n\n"
+            "Use this only to understand what my next message refers to, and name that in your "
+            "searches and questions.  It is not a source: look facts up again, and don't copy "
+            "its [N] numbers.  If my next message is about something else, ignore it."
+        )},
+        {"role": "user", "content": question},
+    ])
+
+
+FINAL_STEP_IGNORED = "did not answer on the final step"
+
+_RESCUE_NOTE = (
+    "You cannot use any more tools.  Write your final answer to the user's "
+    "question now, as plain text (not JSON), using only the results above "
+    "and citing them like [1].  If they do not answer it, say so."
+)
 
 _FINAL_STEP_NOTE = (
     "This is your last step.  Do not use a tool: reply with your final answer "
@@ -318,23 +444,67 @@ _FINAL_STEP_NOTE = (
 )
 
 
+# The end of an {"answer": "..."} reply, and the escapes that can be in it.
+_ANSWER = re.compile(r'"answer"\s*:\s*"(.*)"\s*\}', re.DOTALL)
+_ESCAPE = re.compile(r'\\(["\\/nt])')
+
+
 def parse_action(text: str) -> dict:
     """The JSON object in the model's reply.
 
     Models often wrap JSON in ``` fences or add a sentence around it, so take
     the first {...} that parses rather than requiring a pure JSON reply.
+    strict=False accepts real line breaks inside a string, which models write
+    in longer answers although JSON wants them as \\n.
     """
+    decoder = json.JSONDecoder(strict=False)
     start = text.find("{")
     while start != -1:
         try:
-            obj, _ = json.JSONDecoder().raw_decode(text[start:])
+            obj, _ = decoder.raw_decode(text[start:])
         except json.JSONDecodeError:
             start = text.find("{", start + 1)
             continue
         if isinstance(obj, dict):
             return obj
         start = text.find("{", start + 1)
+    # Models also forget to escape a quote inside a long answer, which no JSON
+    # parser accepts.  The answer comes last, so it is still clear where it ends.
+    if m := _ANSWER.search(text):
+        return {"answer": _ESCAPE.sub(lambda e: {"n": "\n", "t": "\t"}.get(e[1], e[1]), m[1])}
     raise ValueError("no JSON object in the reply")
+
+
+def _args(action: dict) -> dict:
+    """The arguments of a tool call.  Models also write them next to "tool"
+    instead of inside "args"; what they mean is just as clear."""
+    beside = {k: v for k, v in action.items() if k not in ("thought", "tool", "args")}
+    inside = action.get("args")
+    return {**beside, **inside} if isinstance(inside, dict) else beside
+
+
+def _plain_answer(action: dict | None, text: str) -> str:
+    """The answer in a reply that isn't in our JSON format, or "" when it looks
+    like a failed attempt at it.  JSON of another kind can be part of an answer."""
+    if action is not None and ("tool" in action or "answer" in action):
+        return ""
+    return "" if re.search(r'"(tool|answer)"\s*:', text) else text.strip()
+
+
+def _answer_text(action: dict) -> str:
+    """The answer in an {"answer": ...} object, also when the model put a whole
+    reply in our format inside the answer."""
+    answer = action["answer"]
+    while isinstance(answer, dict) and "answer" in answer:
+        answer = answer["answer"]
+    return str(answer)
+
+
+def _call_key(tool: str, args: dict) -> str:
+    """The same for two calls that ask for the same thing."""
+    same = {k: " ".join(v.split()).casefold() if k == "query" and isinstance(v, str) else v
+            for k, v in args.items()}
+    return json.dumps([tool, same], sort_keys=True)
 
 
 def _add(a: TokenUsage, b: TokenUsage) -> TokenUsage:
@@ -352,27 +522,52 @@ async def run_agent(
     tools: list[Tool],
     llm: LLM,
     limits: AgentLimits | None = None,
+    on_event: OnEvent | None = None,
+    start: Start | None = None,
 ) -> AgentResult:
-    """Run the tool loop for one question.  Reads only: nothing is saved."""
+    """Run the tool loop for one question.  Reads only: nothing is saved.
+    With `start`, begin from that conversation; it holds the question already.
+
+    on_event, if given, is awaited at each milestone so a caller can show
+    progress live (POST /research/stream does):
+      {"type": "step_start", "step": n, "final": bool}   an LLM call begins
+      {"type": "action", "step": n, "thought", "tool", "args"}   the model decided
+                                                          (tool is None for an answer)
+      {"type": "step_done", "step": {...AgentStep fields}}   the step is finished
+    """
     limits = limits or AgentLimits()
+
+    async def emit(event: dict) -> None:
+        if on_event is not None:
+            await on_event(event)
+
     by_name = {t.name: t for t in tools}
-    messages: list[dict] = [
-        {"role": "system", "content": system_prompt(tools, limits.max_steps)},
-        {"role": "user", "content": question},
-    ]
-    citations: list[Citation] = []
-    ref_by_text: dict[str, int] = {}
+    if start is None:
+        start = Start([
+            {"role": "system", "content": system_prompt(tools, limits.max_steps)},
+            {"role": "user", "content": question},
+        ])
+    messages = list(start.messages)
+    numbers = _Numbers(start.citations)
+    # Calls that gave a result.  A failed one may be tried again.
+    done = {_call_key(tool, args) for tool, args in start.calls}
     steps: list[AgentStep] = []
-    usage = TokenUsage()
+    usage = TokenUsage()             # this loop's own calls
+    delegated = TokenUsage()         # its researchers' calls
     force_final = False
+    checked = start.check is None
 
     def result(answer: str, stop_reason: str) -> AgentResult:
-        return AgentResult(answer, stop_reason, citations, steps, usage, limits.cost_usd(usage))
+        total = _add(usage, delegated)
+        return AgentResult(answer, stop_reason, numbers.citations, steps, total, limits.cost_usd(total))
 
     def over_budget(projected: TokenUsage) -> bool:
         if limits.max_tokens and projected.total_tokens > limits.max_tokens:
             return True
-        cost = limits.cost_usd(projected)
+        total = _add(projected, delegated)
+        if limits.max_total_tokens and delegated.total_tokens and total.total_tokens > limits.max_total_tokens:
+            return True
+        cost = limits.cost_usd(total)
         return bool(limits.max_cost_usd and cost is not None and cost > limits.max_cost_usd)
 
     for n in range(1, limits.max_steps + 1):
@@ -382,11 +577,13 @@ async def run_agent(
 
         step = AgentStep(step=n)
         steps.append(step)
+        await emit({"type": "step_start", "step": n, "final": final})
         try:
             reply = await llm(messages)
         except HTTPException as exc:
             # Timeout, provider down, or a reply eaten by the token cap.
             step.error = f"LLM error {exc.status_code}: {exc.detail}"
+            await emit(step_done_event(step))
             return result("", "llm_error")
         step.usage = reply.usage
         usage = _add(usage, reply.usage)
@@ -398,16 +595,62 @@ async def run_agent(
             action = parse_action(reply.text)
         except ValueError:
             action = None
+        if start.plain_answers and (plain := _plain_answer(action, reply.text)):
+            action = {"answer": plain}
         if action is not None:
             step.thought = str(action.get("thought", ""))
+            if "answer" not in action:
+                step.tool = str(action.get("tool"))
+                step.args = _args(action)
+            await emit({
+                "type": "action", "step": n, "thought": step.thought,
+                "tool": step.tool, "args": step.args,
+            })
 
         if action is not None and "answer" in action:
-            return result(str(action["answer"]), "answered")
+            answer = _answer_text(action)
+            problem = "" if checked or final else start.check(answer, numbers.citations)
+            if problem:
+                checked = True
+                step.observation = trace_text(problem)
+                messages.append({"role": "user", "content": problem})
+            await emit(step_done_event(step))
+            if not problem:
+                return result(answer, "answered")
+            force_final = over_budget(_add(usage, reply.usage))
+            continue
+
+        if final and action is None and reply.text.strip():
+            # On the last step the model was told to answer.  If it answered
+            # in plain text instead of JSON, that text is the answer: better
+            # than throwing it away for a formatting slip.
+            await emit(step_done_event(step))
+            return result(reply.text.strip(), "answered")
 
         if final:
-            # Told to answer and didn't.  Stop rather than spend more.
-            step.error = "did not answer on the final step"
-            return result("", "budget" if force_final else "max_steps")
+            # Told to answer and didn't (usually it asked for one more tool).
+            # Make exactly one rescue call with tools off, so hitting a limit
+            # still ends in an answer built from what was found.
+            step.error = FINAL_STEP_IGNORED   # step.tool says what it asked for; it did not run
+            await emit(step_done_event(step))
+            stop_reason = "budget" if force_final else "max_steps"
+            messages.append({"role": "user", "content": _RESCUE_NOTE})
+            rescue = AgentStep(step=n + 1, thought="Out of steps: writing the answer from what was found.")
+            steps.append(rescue)
+            await emit({"type": "step_start", "step": rescue.step, "final": True})
+            try:
+                reply = await llm(messages)
+            except HTTPException as exc:
+                rescue.error = f"LLM error {exc.status_code}: {exc.detail}"
+                await emit(step_done_event(rescue))
+                return result("", stop_reason)
+            rescue.usage = reply.usage
+            usage = _add(usage, reply.usage)
+            answer = _rescue_text(reply.text)
+            if not answer:
+                rescue.error = "no answer in the rescue reply"
+            await emit(step_done_event(rescue))
+            return result(answer, "answered" if answer else stop_reason)
 
         # Work out what to tell the model next.
         if action is None:
@@ -418,58 +661,125 @@ async def run_agent(
                 '{"thought": ..., "answer": ...}.'
             )
         elif action.get("tool") not in by_name:
-            step.tool = str(action.get("tool"))
             step.error = "unknown tool"
             observation = (
                 f"There is no tool called {action.get('tool')!r}.  "
                 f"Available tools: {', '.join(by_name)}."
             )
+        elif (key := _call_key(step.tool, step.args)) in done:
+            step.error = "repeated an earlier call, so it was not run"
+            observation = (
+                f"You already ran {step.tool} with exactly these arguments, and its results are "
+                "above.  Running it again gives nothing new.  Try different words or "
+                "another tool, or answer with what you have."
+            )
         else:
-            step.tool = action["tool"]
-            step.args = action.get("args") if isinstance(action.get("args"), dict) else {}
             try:
                 found = await by_name[step.tool].run(step.args)
             except ToolError as exc:
                 step.error = str(exc)
                 observation = f"{step.tool} failed: {exc}"
+            except Exception as exc:
+                # A bug or an outage in the tool.  Log it in full for us, and
+                # tell the model, which can try another tool or answer with
+                # what it has.
+                logger.exception("research tool %s crashed", step.tool)
+                step.error = f"{step.tool} crashed: {type(exc).__name__}: {exc}"
+                observation = (
+                    f"{step.tool} failed unexpectedly ({type(exc).__name__}).  "
+                    "Try a different tool or query, or answer with what you have."
+                )
             else:
-                observation = _number_sources(found, citations, ref_by_text, step.tool)
+                done.add(key)
+                if isinstance(found, Delegated):
+                    step.parts = found.parts
+                    delegated = _add(delegated, found.usage)
+                    observation = found.write(numbers.of)
+                else:
+                    observation = numbers.show(found, step.tool)
 
-        step.observation = observation[:_TRACE_CHARS]
-        messages.append({"role": "user", "content": observation})
+        step.observation = trace_text(observation)
+        left = limits.max_steps - n
+        messages.append({"role": "user", "content": (
+            f"{observation}\n\n({left} step{'' if left == 1 else 's'} left, the last one for your answer.)"
+        )})
         logger.info("research step %d: tool=%s args=%s error=%s", n, step.tool, step.args, step.error)
+        await emit(step_done_event(step))
 
-        # Budget: stop now if already over, or make the next step the last if
-        # one more call about the size of this one would cross the line.
-        if over_budget(usage):
-            return result("", "budget")
+        # Budget: make the next step the last if one more call about the size of
+        # this one would cross the line.
         if over_budget(_add(usage, reply.usage)):
             force_final = True
 
     return result("", "max_steps")  # unreachable: the last step always returns
 
 
-def _number_sources(
-    found: list[Source],
-    citations: list[Citation],
-    ref_by_text: dict[str, int],
-    tool_name: str,
-) -> str:
-    """Give each result a citation number, reusing the number of a result the
-    model has already seen, and render them for the model."""
-    if not found:
-        return f"{tool_name} found nothing."
-    lines = []
-    for s in found:
-        ref = ref_by_text.get(s.text)
-        if ref is None:
-            ref = len(citations) + 1
-            ref_by_text[s.text] = ref
-            citations.append(Citation(ref, s.source, s.chunk_index, s.text))
-            lines.append(f"[{ref}] source: {s.source} (chunk {s.chunk_index})\n{s.text}")
-        else:
-            lines.append(f"[{ref}] (already shown above)")
-        if s.note:
-            lines.append(s.note)
-    return f"{tool_name} results:\n\n" + "\n\n".join(lines)
+def _rescue_text(text: str) -> str:
+    """The answer in a rescue reply: an {"answer": ...} object if the model
+    still used JSON, "" for another tool call, else the plain text."""
+    try:
+        action = parse_action(text)
+    except ValueError:
+        return text.strip()
+    if "answer" in action:
+        return _answer_text(action).strip()
+    if "tool" in action:
+        return ""
+    return text.strip()
 
+
+def trace_text(observation: str) -> str:
+    return observation[:_TRACE_CHARS]
+
+
+def step_done_event(step: AgentStep) -> dict:
+    return {"type": "step_done", "step": step_to_dict(step)}
+
+
+def step_to_dict(step: AgentStep) -> dict:
+    """An AgentStep as plain JSON (token usage flattened)."""
+    return {
+        "step": step.step, "thought": step.thought, "tool": step.tool,
+        "args": step.args, "observation": step.observation, "error": step.error,
+        "prompt_tokens": step.usage.prompt_tokens,
+        "completion_tokens": step.usage.completion_tokens,
+        "parts": [
+            {"question": p.question, "answer": p.answer, "error": p.error,
+             "steps": [step_to_dict(s) for s in p.steps]}
+            for p in step.parts
+        ],
+    }
+
+
+class _Numbers:
+    """The citation number of every passage in a run.  A passage keeps its
+    number when it is found again."""
+
+    def __init__(self, shown: list[Citation]) -> None:
+        self.citations: list[Citation] = list(shown)
+        self._refs: dict[tuple[str, str], int] = {(c.source, c.text): c.ref for c in shown}
+        # Passages the model has read.  It hasn't read what a researcher cites.
+        self._shown: set[int] = {c.ref for c in shown}
+
+    def of(self, c: Source | Citation) -> int:
+        key = (c.source, c.text)
+        if key not in self._refs:
+            self._refs[key] = len(self.citations) + 1
+            self.citations.append(Citation(self._refs[key], c.source, c.chunk_index, c.text))
+        return self._refs[key]
+
+    def show(self, found: list[Source], tool_name: str) -> str:
+        """The results of a search or a page, numbered, for the model."""
+        if not found:
+            return f"{tool_name} found nothing."
+        lines = []
+        for s in found:
+            ref = self.of(s)
+            if ref in self._shown:
+                lines.append(f"[{ref}] (already shown above)")
+            else:
+                self._shown.add(ref)
+                lines.append(f"[{ref}] source: {s.source} (chunk {s.chunk_index})\n{s.text}")
+            if s.note:
+                lines.append(s.note)
+        return f"{tool_name} results:\n\n" + "\n\n".join(lines)

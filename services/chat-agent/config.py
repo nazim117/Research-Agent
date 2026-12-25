@@ -62,16 +62,38 @@ class Settings(BaseSettings):
     llm_input_price_per_million: float = 0.0
     llm_output_price_per_million: float = 0.0
 
+    # /chat uses the same loop on the project's documents only.  A question the
+    # first search answers takes one LLM call; this is the most it may take.
+    # The token and dollar budgets below apply to it too.
+    chat_max_steps: int = 4
+
     # /research agent limits (see agent.py).  research_max_steps caps the LLM
     # calls per question; research_max_tokens is a token budget across all of
     # them (0 = off); research_max_cost_usd is a dollar budget, applied only
-    # when the prices above are set (0 = off).
-    research_max_steps: int = 6
-    research_max_tokens: int = 60_000
+    # when the prices above are set (0 = off).  When the agent splits a question
+    # between researchers, the DEEP_RESEARCH_* limits below apply to the run.
+    research_max_steps: int = 12
+    research_max_tokens: int = 120_000
     research_max_cost_usd: float = 0.0
     # How much of a web page the agent's read_page tool returns at a time, in
     # characters (12,000 is about 3,000 tokens).  It can ask for the next part.
     research_page_chars: int = 12_000
+
+    # Splitting a question between researchers (see deep_research.py): the
+    # /research agent does it when it decides to, /research/deep always.  The
+    # token budget covers the whole run; 0 = off.  Each researcher has one part
+    # of the question, so it gets fewer steps than the /research agent.
+    deep_research_max_steps: int = 6
+    deep_research_max_tokens: int = 300_000
+    deep_research_max_cost_usd: float = 0.0  # /research/deep only
+    deep_research_max_rounds: int = 2       # times a run may split; 1 = no follow-up
+    deep_research_max_questions: int = 8    # researchers per round; 1 = /research never splits
+    # LLM calls at the same time.  Ollama always gets one: it queues the rest,
+    # and the time spent in its queue counts towards LLM_TIMEOUT_S.
+    deep_research_parallel: int = 3
+    # Passages given to the report writer, in characters (48,000 is about
+    # 12,000 tokens).  Lower it for a model with a small context window.
+    deep_research_evidence_chars: int = 48_000
 
     # Path to the SQLite database file.  In Docker this is usually a mounted volume
     # (e.g. /data/chat.db) so the data survives container restarts.
@@ -140,6 +162,11 @@ class Settings(BaseSettings):
     searxng_base_url: str = "http://localhost:8085"
     exa_api_key: str = ""
     brave_search_api_key: str = ""
+
+    @property
+    def llm_parallel(self) -> int:
+        """How many LLM calls one deep research run may have in flight."""
+        return 1 if self.llm_provider == "ollama" else self.deep_research_parallel
 
     # Check the repo-root .env first, then a local .env next to this file.
     # pydantic-settings reads them left-to-right; later files override earlier ones.

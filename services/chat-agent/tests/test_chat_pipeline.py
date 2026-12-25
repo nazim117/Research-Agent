@@ -4,8 +4,11 @@
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 
+from agent import AgentLimits
 from chat_pipeline import (
+    NOT_FOUND,
     ChatContext,
     ChatDeps,
     PromptCitation,
@@ -27,9 +30,13 @@ def _ctx(**kw) -> ChatContext:
 
 # ─── build_prompt ─────────────────────────────────────────────────────────────
 
-def test_empty_context_is_just_the_user_message():
+def test_without_sources_the_model_is_told_so_and_may_not_use_its_own_knowledge():
+    # It used to get the bare question, so it answered from its training.
     p = build_prompt("hi", SESSION, _ctx())
-    assert p.messages == [{"role": "user", "content": "hi"}]
+    rules, nothing_found, user = p.messages
+    assert "Never use what you know yourself" in rules["content"]
+    assert "found nothing" in nothing_found["content"]
+    assert user == {"role": "user", "content": "hi"}
     assert p.citations == []
 
 
@@ -45,7 +52,7 @@ def test_duplicate_chunks_are_deduplicated_and_numbered():
         PromptCitation(2, "c.md", 2, "other text"),
     ]
     assert p.doc_chunk_count == 2
-    knowledge = p.messages[0]["content"]
+    knowledge = p.messages[1]["content"]
     assert "[1] source: a.md (chunk 0)\nsame text" in knowledge
     assert "[2] source: c.md (chunk 2)\nother text" in knowledge
     assert "b.md" not in knowledge
@@ -59,15 +66,15 @@ def test_web_results_continue_citation_numbering():
         web_search_requested=True,
     ))
     assert p.citations[-1] == PromptCitation(2, "https://x.test", 0, "T\nS")
-    assert "[2] T — https://x.test\nS" in p.messages[1]["content"]
+    assert "[2] T — https://x.test\nS" in p.messages[2]["content"]
 
 
 def test_web_search_error_note_only_when_requested():
     p = build_prompt("q", SESSION, _ctx(web_search_requested=True, web_search_error="boom"))
-    assert "search failed: boom" in p.messages[0]["content"]
+    assert "search failed: boom" in p.messages[2]["content"]
 
     p = build_prompt("q", SESSION, _ctx(web_search_requested=False, web_search_error="boom"))
-    assert p.messages == [{"role": "user", "content": "q"}]
+    assert not any("boom" in m["content"] for m in p.messages)
 
 
 def test_memory_hits_filtered_by_session_duplicates_and_refusals():
@@ -79,7 +86,7 @@ def test_memory_hits_filtered_by_session_duplicates_and_refusals():
         Hit(0.9, SESSION, "user", "keep me"),
     ]
     p = build_prompt("q", SESSION, _ctx(recent=recent, memory_hits=hits))
-    memory_block = p.messages[0]["content"]
+    memory_block = p.messages[2]["content"]
     assert "- [user]: keep me" in memory_block
     assert "other session" not in memory_block
     assert "cannot access" not in memory_block
@@ -93,7 +100,7 @@ def test_refusals_stripped_from_recent_history_but_user_turns_kept():
         {"role": "assistant", "content": "A useful answer."},
     ]
     p = build_prompt("q2", SESSION, _ctx(recent=recent))
-    assert p.messages == [
+    assert p.messages[2:] == [
         {"role": "user", "content": "q1"},
         {"role": "assistant", "content": "A useful answer."},
         {"role": "user", "content": "q2"},
@@ -109,7 +116,8 @@ def test_block_order_docs_web_memory_history_user():
         web_results=[{"title": "T", "url": "u", "snippet": "s"}],
         web_search_requested=True,
     ))
-    contents = [m["content"] for m in p.messages]
+    rules, *contents = [m["content"] for m in p.messages]
+    assert "Never use what you know yourself" in rules
     assert "PROJECT KNOWLEDGE" in contents[0]
     assert "WEB SEARCH RESULTS" in contents[1]
     assert "remembered" in contents[2]
@@ -151,8 +159,8 @@ async def test_run_chat_saves_turn_after_llm():
     deps, log = _deps(AsyncMock(return_value=LLMResult(text="answer")))
     turn = await run_chat(deps, "p", SESSION, "q")
     assert turn.reply == "answer"
-    assert log == [("append", "user"), ("upsert", "user"),
-                   ("append", "assistant"), ("upsert", "assistant")]
+    assert log == [("append", "user"), ("append", "assistant"),
+                   ("upsert", "user"), ("upsert", "assistant")]
 
 
 @pytest.mark.asyncio
@@ -161,6 +169,109 @@ async def test_run_chat_writes_nothing_if_llm_fails():
     with pytest.raises(RuntimeError):
         await run_chat(deps, "p", SESSION, "q")
     assert log == []
+
+
+# ─── the loop ─────────────────────────────────────────────────────────────────
+
+def _script(*replies):
+    calls = []
+
+    async def llm(messages):
+        calls.append([dict(m) for m in messages])
+        reply = replies[len(calls) - 1]
+        if isinstance(reply, Exception):
+            raise reply
+        return LLMResult(reply)
+    llm.calls = calls
+    return llm
+
+
+def _search(query):
+    return f'{{"thought": "t", "tool": "search_documents", "args": {{"query": "{query}"}}}}'
+
+
+async def test_the_model_can_search_again_and_cite_both_searches():
+    llm = _script(_search("release date"), '{"answer": "Ant in May [2], not March [1]."}')
+    deps, log = _deps(llm)
+    deps.retriever.retrieve.side_effect = [
+        [Chunk(0.9, "a.md", 0, "Planned for March.")],
+        [Chunk(0.9, "a.md", 0, "Planned for March."), Chunk(0.9, "b.md", 1, "Moved to May.")],
+    ]
+    events = []
+
+    async def on_event(e):
+        events.append(e)
+    turn = await run_chat(deps, "p", SESSION, "and when?", on_event=on_event)
+
+    assert [c.args[:2] for c in deps.retriever.retrieve.await_args_list] == [("p", "and when?"), ("p", "release date")]
+    assert "[1] (already shown above)" in llm.calls[1][-1]["content"]
+    assert turn.citations == [
+        PromptCitation(1, "a.md", 0, "Planned for March."), PromptCitation(2, "b.md", 1, "Moved to May."),
+    ]
+    assert deps.store.append.await_args.kwargs["citations"][1]["text"] == "Moved to May."
+    assert len(log) == 4, "only the question and the final answer are saved"
+    done = [e["step"] for e in events if e["type"] == "step_done"]
+    assert [(s["step"], s["tool"]) for s in done] == [(0, "search_documents"), (1, "search_documents"), (2, None)]
+    assert "Planned for March." in done[0]["observation"]
+
+
+async def test_searching_for_the_message_again_is_refused():
+    llm = _script(_search("  When?"), *["I could not find that in your documents."] * 2)
+    deps, _ = _deps(llm)
+    turn = await run_chat(deps, "p", SESSION, "when?")
+    assert deps.retriever.retrieve.await_count == 1
+    assert turn.reply == "I could not find that in your documents."
+
+
+async def test_the_model_never_gets_a_web_tool():
+    llm = _script("Hello!", "Hello!")
+    deps, _ = _deps(llm)
+    await run_chat(deps, "p", SESSION, "hi")
+    rules = llm.calls[0][0]["content"]
+    assert "search_documents {" in rules and "web_search" not in rules and "read_page" not in rules
+
+
+async def test_a_turn_without_an_answer_fails_and_saves_nothing():
+    deps, log = _deps(_script(HTTPException(504, "slow")))
+    with pytest.raises(HTTPException, match="504: slow"):
+        await run_chat(deps, "p", SESSION, "q")
+    assert log == []
+
+
+@pytest.mark.parametrize("reply, expected", [
+    ("Plain text.", "Plain text."),
+    ('Use this: {"name": "x"}', 'Use this: {"name": "x"}'),     # JSON the user asked for
+    ('{"thought": "t", "tool": "search_documents", "args": {"query": ', None),   # a broken tool call
+])
+async def test_which_replies_count_as_a_plain_answer(reply, expected):
+    llm = _script(reply, '{"answer": "second try"}', '{"answer": "second try"}')
+    deps, _ = _deps(llm)
+    turn = await run_chat(deps, "p", SESSION, "q", limits=AgentLimits(max_steps=3))
+    assert turn.result.steps[0].error == (None if expected else "reply was not a JSON object")
+    assert turn.reply == "second try"
+
+
+async def test_an_answer_without_sources_is_checked_once():
+    # Seen with a small model: "The last release of Ant was in 2018", from memory.
+    llm = _script('{"answer": "In 2018."}', _search("Ant release"), '{"answer": "In May [1]."}')
+    deps, _ = _deps(llm)
+    deps.retriever.retrieve.side_effect = [[], [Chunk(0.9, "a.md", 0, "Ant 3: May 2026.")]]
+    turn = await run_chat(deps, "p", SESSION, "and its last release?")
+    assert "No search has found anything" in llm.calls[1][-1]["content"]
+    assert turn.reply == "In May [1]."
+
+    llm = _script("In March.", "In March [1].")
+    deps, _ = _deps(llm)
+    deps.retriever.retrieve.return_value = [Chunk(0.9, "a.md", 0, "March.")]
+    turn = await run_chat(deps, "p", SESSION, "when?")
+    assert "cites no source" in llm.calls[1][-1]["content"] and turn.reply == "In March [1]."
+
+
+async def test_an_answer_that_only_cites_made_up_sources_is_not_shown():
+    deps, _ = _deps(_script("In 2018 [1].", "In 2018 [1]."))
+    turn = await run_chat(deps, "p", SESSION, "when?")
+    assert turn.reply == NOT_FOUND
+    assert deps.store.append.await_args.args[-1] == NOT_FOUND
 
 
 # ─── FixedSizeChunker / DenseRetriever ────────────────────────────────────────

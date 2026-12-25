@@ -20,8 +20,59 @@ export const deleteProject = (id) => request('DELETE', `/projects/${id}`);
 // Rename hits the real PATCH /projects/{id} endpoint — not a stub.
 export const renameProject = (id, name) => patchProject(id, { name });
 
-export const chat = (projectId, sessionId, message, webSearch = false) =>
-  request('POST', '/chat', { project_id: projectId, session_id: sessionId, message, web_search: webSearch });
+// Normal chat (POST /chat/stream): answers from the project's documents and the
+// conversation, and saves the turn. Its events are those of researchStream; step
+// 0 is the first search of the documents. "done" carries reply and citations.
+export const chatStream = (projectId, sessionId, message, onEvent, signal) =>
+  agentStream('/chat/stream', { project_id: projectId, session_id: sessionId, message }, onEvent, signal);
+
+// The research agent (POST /research/stream), behind the Web Search button. It
+// searches the documents and the web, and saves the turn like chat does.
+export const researchStream = (projectId, sessionId, message, onEvent, signal) =>
+  agentStream('/research/stream', { project_id: projectId, session_id: sessionId, message, web_search: true }, onEvent, signal);
+
+// Reads newline-delimited JSON events as they arrive and hands each one to
+// onEvent, so the UI can show the agent's steps live: step_start, action (its thought and tool call),
+// step_done, and for a question it splits up: parts, part_done and the steps
+// of each part. Aborting `signal` closes the connection, which makes the
+// server stop the run. Resolves with the final "done" event, which carries the
+// answer, citations and token usage; rejects on an "error" event. Like pullModel
+// below, a line can be split across network chunks, so a partial last line
+// is carried over to the next read.
+async function agentStream(path, payload, onEvent, signal) {
+  const res = await fetch(BASE + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`${res.status} ${text}`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let done = null;
+
+  while (true) {
+    const { done: finished, value } = await reader.read();
+    if (finished) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop();
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const event = JSON.parse(line);
+      if (event.type === 'error') throw new Error(event.detail);
+      if (event.type === 'done') done = event;
+      else onEvent?.(event);
+    }
+  }
+  if (!done) throw new Error('The stream ended before an answer arrived.');
+  return done;
+}
 
 export const getHistory = (projectId, sessionId = 'default') =>
   request('GET', `/projects/${projectId}/history?session_id=${encodeURIComponent(sessionId)}`);

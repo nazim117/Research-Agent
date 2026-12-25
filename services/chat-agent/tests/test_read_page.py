@@ -5,6 +5,7 @@ import json
 import pytest
 
 import agent
+import chat_pipeline
 from agent import ToolError, run_agent
 from web_pages import UrlAllowlist, page_text, split_passages
 from web_tools import WebToolError
@@ -94,6 +95,19 @@ def test_page_text_keeps_the_article_and_drops_the_rest():
         assert unwanted not in text
 
 
+def test_page_text_keeps_github_release_dates():
+    # Cut down from a real releases page.
+    release = """<section><h2 class="sr-only">MVP</h2>
+<div><a href="/ana">ana</a> released this
+<relative-time class="no-wrap" prefix="" datetime="{1}T10:10:13Z"> 13 Jul 10:10 </relative-time></div>
+<div><a href="/ana/app/tree/{0}" class="Link"><span> {0} </span></a></div>
+<div class="markdown-body"><h2>Fixes</h2><p>Uploading a large file no longer fails halfway through.</p></div></section>"""
+    html = f"<html><body><main>{release.format('v1.2', '2026-07-13')}{release.format('v1.1', '2026-05-02')}</main></body></html>"
+    text = page_text(html, "text/html")
+    assert text.startswith("Release dates: v1.2 (2026-07-13), v1.1 (2026-05-02)\n")
+    assert "Uploading a large file" in text
+
+
 def test_page_text_keeps_plain_text_as_is():
     assert page_text("# Title\n\na < b\n", "text/markdown") == "# Title\n\na < b"
 
@@ -172,7 +186,7 @@ async def test_nothing_is_fetched_for_a_url_that_is_not_allowed(args):
 
 def web_tools(web, question):
     # FakeWeb has the two ChatDeps fields the web tools use.
-    return agent.production_tools(web, "p1", web=True, question=question)
+    return chat_pipeline.production_tools(web, "p1", web=True, question=question)
 
 
 def scripted(*actions):

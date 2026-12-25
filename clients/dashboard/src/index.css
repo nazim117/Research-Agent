@@ -355,17 +355,6 @@ body.pane-resizing * { user-select: none; }
   padding: 10px 0;
 }
 
-.typing-indicator {
-  display: flex; gap: 4px; align-items: center;
-  padding: 10px 0;
-}
-.dot {
-  width: 5px; height: 5px; border-radius: 50%;
-  background: var(--accent); animation: dotBounce 1.2s infinite;
-}
-.dot:nth-child(2) { animation-delay: 0.2s; }
-.dot:nth-child(3) { animation-delay: 0.4s; }
-
 .chat-input-area {
   padding: 12px 24px 18px;
   border-top: 1px solid var(--border-subtle);
@@ -394,7 +383,7 @@ body.pane-resizing * { user-select: none; }
   font-weight: 600; flex-shrink: 0;
 }
 
-.web-search-toggle {
+.research-toggle {
   height: 42px; border-radius: var(--r-pill); flex-shrink: 0;
 }
 
@@ -522,6 +511,18 @@ body.pane-resizing * { user-select: none; }
   border-left: 3px solid var(--border); padding-left: 12px;
   color: var(--text-2); margin: 8px 0;
 }
+.table-scroll {
+  overflow-x: auto; margin: 10px 0;
+  border: 1px solid var(--border); border-radius: var(--r);
+}
+.bubble.ai:has(.table-scroll) { max-width: 100%; }
+.table-scroll table { border-collapse: collapse; width: 100%; }
+.table-scroll :is(th, td) {
+  padding: 8px 12px; min-width: 120px; text-align: left; vertical-align: top;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.table-scroll tr:last-child td { border-bottom: none; }
+.table-scroll th { background: var(--bg-raised); font-weight: 600; }
 
 /* ─── Sources panel (Step 9 citations) ───────────────────── */
 .sources-panel { margin-top: 8px; font-size: 11px; color: var(--text-3); }
@@ -530,12 +531,106 @@ body.pane-resizing * { user-select: none; }
 .sources-list { margin: 4px 0 0 0; padding-left: 16px; list-style: none; }
 .sources-item { padding: 1px 0; font-family: 'JetBrains Mono', ui-monospace, monospace; }
 
+/* ─── Research agent trace ────────────────────────────────── */
+
+.agent-trace { margin-bottom: 6px; font-size: 12px; }
+
+.agent-trace-summary {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: none; border: none; padding: 2px 0;
+  color: var(--text-3); font: inherit; cursor: pointer;
+  transition: color var(--t);
+}
+.agent-trace-summary:hover { color: var(--text-2); }
+.agent-trace-summary svg { width: 13px; height: 13px; }
+.agent-trace-summary > svg:first-child { color: var(--accent); }
+.agent-trace-chevron { width: 12px; height: 12px; }
+.agent-trace-chevron.open { transform: rotate(-90deg); }
+.agent-trace-stop { color: var(--amber); }
+
+.agent-steps {
+  list-style: none; margin: 6px 0 4px; padding: 0 0 0 6px;
+  border-left: 1px solid var(--border-subtle);
+  display: flex; flex-direction: column; gap: 8px;
+}
+
+.agent-step { display: flex; gap: 10px; align-items: flex-start; animation: msgIn 0.15s ease; }
+
+.agent-step-marker {
+  width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
+  margin: 6px 0 0 -10px;
+  background: var(--text-3);
+}
+.agent-step.thinking .agent-step-marker,
+.agent-step.running .agent-step-marker,
+.agent-step.answering .agent-step-marker {
+  background: var(--accent); animation: agentPulse 1.2s ease-in-out infinite;
+}
+.agent-step.done .agent-step-marker { background: var(--green); }
+.agent-step.error .agent-step-marker { background: var(--amber); }
+
+.agent-step-body { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+
+.agent-thought { color: var(--text-2); font-style: italic; line-height: 1.55; }
+.agent-thought.muted { color: var(--text-3); }
+
+.agent-tool {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  color: var(--text-2);
+}
+.agent-tool svg { width: 12px; height: 12px; color: var(--text-3); }
+.agent-tool code {
+  font-family: ui-monospace, monospace; font-size: 11px;
+  background: var(--bg-raised); border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm); padding: 1px 6px; color: var(--text);
+}
+.agent-tool-arg { color: var(--text-2); overflow-wrap: anywhere; }
+
+.agent-observation summary {
+  cursor: pointer; user-select: none; color: var(--text-3); font-size: 11px;
+  transition: color var(--t);
+}
+.agent-observation summary:hover { color: var(--accent); }
+.agent-observation pre {
+  margin: 4px 0 0; padding: 8px 10px;
+  background: var(--bg-inset); border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  font-family: ui-monospace, monospace; font-size: 11px; line-height: 1.5;
+  color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 220px; overflow-y: auto;
+}
+
+.agent-step-error { color: var(--amber); font-size: 11px; }
+
+/* The researchers of one step, each with steps of its own. */
+.agent-parts {
+  list-style: none; margin: 4px 0 0; padding: 0;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.agent-part {
+  padding: 6px 10px; background: var(--bg-inset);
+  border: 1px solid var(--border-subtle); border-radius: var(--r-sm);
+}
+.agent-part summary {
+  display: flex; align-items: center; gap: 8px;
+  cursor: pointer; color: var(--text-2); transition: color var(--t);
+}
+.agent-part summary:hover { color: var(--accent); }
+.agent-part summary svg { width: 12px; height: 12px; flex-shrink: 0; color: var(--text-3); }
+.agent-part-question { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.agent-part-count { flex-shrink: 0; color: var(--text-3); font-size: 11px; }
+.agent-part-doing {
+  margin: 2px 0 0 20px; color: var(--text-3); font-size: 11px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+@keyframes agentPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
 /* ─── Animations ──────────────────────────────────────────── */
 
-@keyframes dotBounce {
-  0%, 80%, 100% { transform: translateY(0); }
-  40% { transform: translateY(-5px); }
-}
 @keyframes slideUp {
   from { opacity: 0; transform: translateY(8px); }
   to   { opacity: 1; transform: translateY(0); }
@@ -722,7 +817,7 @@ svg[aria-hidden="true"] { display: inline-block; vertical-align: -0.15em; flex-s
   background: var(--accent-subtle); color: var(--accent);
   border: none; border-radius: var(--r-sm); cursor: pointer;
   font: inherit; font-size: 11px; font-weight: 600; line-height: 1.5;
-  padding: 1px 6px; margin: 0 1px;
+  padding: 1px 6px; margin: 1px 2px;
   transition: background var(--t), color var(--t);
 }
 .citation-ref:hover { background: var(--accent); color: var(--bg-canvas); }

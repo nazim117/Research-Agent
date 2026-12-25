@@ -1,0 +1,10 @@
+# The /research agent with room to work: enough steps and tokens to spend as
+# much as a deep run.  If this matches broad_deep.toml, the gain came from the
+# bigger budget and not from planning and splitting the work up.
+dataset = "../datasets/meadow-broad/dataset.toml"
+mode = "agent"
+chunk_size = 500
+chunk_overlap = 50
+top_k = 3
+agent_max_steps = 24
+agent_max_tokens = 300000

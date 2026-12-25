@@ -24,8 +24,11 @@
 #   llm.py           — send a message list to the configured LLM backend, get a reply
 
 
+import asyncio
+import json
 import logging
 import os
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 
 from fastapi import (
@@ -48,6 +51,7 @@ from starlette.responses import Response as StarletteResponse
 import agent
 import briefing
 import chat_pipeline
+import deep_research
 import env_config
 import rag
 import standup
@@ -243,6 +247,10 @@ class Citation(BaseModel):
 class ResearchRequest(BaseModel):
     project_id: str
     message: str
+    # The conversation this question is part of: its last messages tell what a
+    # follow-up refers to, and the turn is saved to it.  Leave it out for a
+    # question on its own, which is not saved.
+    session_id: str | None = None
     # Offer the agent the web tools: web_search and read_page.  The user decides
     # whether the web is allowed; the agent decides whether to use it.
     web_search: bool = False
@@ -259,6 +267,15 @@ class ResearchStep(BaseModel):
     error: str | None
     prompt_tokens: int
     completion_tokens: int
+    # The researchers this step sent out (tool "research_parts"), else empty.
+    parts: list["ResearchPart"] = []
+
+
+class ResearchPart(BaseModel):
+    question: str
+    answer: str  # "" when the researcher stopped without one (see error)
+    error: str | None
+    steps: list[ResearchStep]
 
 
 class ResearchResponse(BaseModel):
@@ -266,6 +283,39 @@ class ResearchResponse(BaseModel):
     stop_reason: str  # answered | max_steps | budget | llm_error
     citations: list[Citation]
     steps: list[ResearchStep]  # the trace: what the agent did at each step
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    cost_usd: float | None  # null when LLM prices are not configured
+
+
+class DeepResearchRequest(BaseModel):
+    project_id: str
+    message: str
+    web_search: bool = False  # offer the researchers web_search and read_page
+    # The budget for this run.  Leave out for the DEEP_RESEARCH_* setting, which
+    # is also the most a request can ask for.
+    max_tokens: int | None = Field(default=None, ge=10_000)
+    max_cost_usd: float | None = Field(default=None, gt=0)
+    max_rounds: int | None = Field(default=None, ge=1)
+
+
+class DeepResearchFinding(BaseModel):
+    question: str
+    why: str  # why it was asked: the plan's reason, or the gap it fills
+    round: int  # 1 = from the plan, 2 and up = follow-up
+    answer: str  # "" when the researcher stopped without one (see error)
+    error: str | None
+    steps: list[ResearchStep]
+
+
+class DeepResearchResponse(BaseModel):
+    report: str  # Markdown; "" when stop_reason is "failed"
+    stop_reason: str  # complete | nothing_new | search_failed | max_rounds | budget | llm_error | failed
+    citations: list[Citation]  # for the [N] in the report and in the findings
+    findings: list[DeepResearchFinding]
+    uncited: list[str]  # parts of the report that cite no source
+    warnings: list[str]
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
@@ -984,20 +1034,52 @@ async def delete_source(project_id: str, source: str):
 
 @app.post("/chat", response_model=ChatResponse)
 async def post_chat(req: ChatRequest) -> ChatResponse:
-    """Answer one user message using project-scoped memory, documents and
-    (if requested) web search.  The work happens in chat_pipeline.run_chat:
-    retrieve → build_prompt → generate → save.
+    """Answer one user message from the project's documents, this conversation
+    and (if requested) web search, and save the turn.  The work happens in
+    chat_pipeline.run_chat: retrieve → build_prompt → answer → save.
     """
     await _require_project(req.project_id)
+    return _chat_response(await _run_chat(req))
 
-    turn = await chat_pipeline.run_chat(
+
+@app.post("/chat/stream")
+async def post_chat_stream(req: ChatRequest):
+    """Same as /chat, but streams the steps as they happen, like
+    /research/stream.  Step 0 is the search done before the model is asked.
+    Closing the connection stops the turn, and then nothing of it is saved."""
+    await _require_project(req.project_id)
+
+    async def run(on_event: agent.OnEvent) -> dict:
+        turn = await _run_chat(req, on_event)
+        return {
+            **_chat_response(turn).model_dump(),
+            "stop_reason": turn.result.stop_reason,
+            "total_tokens": turn.result.usage.total_tokens,
+            "cost_usd": turn.result.cost_usd,
+        }
+
+    return _event_stream(run)
+
+
+async def _run_chat(req: ChatRequest, on_event: agent.OnEvent | None = None) -> chat_pipeline.ChatTurn:
+    return await chat_pipeline.run_chat(
         _chat_deps(),
         project_id=req.project_id,
         session_id=req.session_id,
         message=req.message,
         web_search=req.web_search,
+        limits=agent.AgentLimits(
+            max_steps=settings.chat_max_steps,
+            max_tokens=settings.research_max_tokens,
+            max_cost_usd=settings.research_max_cost_usd,
+            input_price_per_million=settings.llm_input_price_per_million,
+            output_price_per_million=settings.llm_output_price_per_million,
+        ),
+        on_event=on_event,
     )
 
+
+def _chat_response(turn: chat_pipeline.ChatTurn) -> ChatResponse:
     return ChatResponse(
         reply=turn.reply,
         citations=[
@@ -1007,33 +1089,154 @@ async def post_chat(req: ChatRequest) -> ChatResponse:
     )
 
 
+def _event_stream(run: Callable[[agent.OnEvent], Awaitable[dict]]) -> StreamingResponse:
+    """Stream the events of run(on_event) as newline-delimited JSON, then what
+    it returns as {"type": "done", ...}, or {"type": "error", "detail": ...}."""
+    queue: asyncio.Queue[dict | None] = asyncio.Queue()
+
+    async def work() -> None:
+        try:
+            result = await run(queue.put)
+            await queue.put({"type": "done", **result})
+        except Exception as exc:  # the response has started, so report errors in-band
+            logger.exception("event stream failed")
+            await queue.put({"type": "error", "detail": str(getattr(exc, "detail", exc))})
+        finally:
+            await queue.put(None)
+
+    async def lines():
+        # The work runs as a separate task feeding the queue, so a slow
+        # reader never blocks it.  If the client goes away (tab closed),
+        # this generator is closed and the task is cancelled: no more LLM
+        # calls are paid for an answer nobody will read.
+        task = asyncio.create_task(work())
+        try:
+            while (event := await queue.get()) is not None:
+                yield json.dumps(event) + "\n"
+        finally:
+            task.cancel()
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+
 @app.post("/research", response_model=ResearchResponse)
 async def post_research(req: ResearchRequest) -> ResearchResponse:
     """Answer a question with the agent loop in agent.py: the model searches
     the project's documents (and the web, if allowed) as many times as it
-    needs, within the step and budget limits, then answers.
+    needs, within the step and budget limits, then answers.  For a question
+    with many parts it can send out researchers, one per part.
 
-    Unlike /chat this is stateless: it reads no conversation history and
-    saves nothing to memory, so each question is researched from scratch.
+    With a session_id it knows the last messages of that conversation, and the
+    turn is saved to it.  Without one, it reads and saves nothing.
+    """
+    await _require_project(req.project_id)
+    return _research_response(req, await _run_research(req))
+
+
+@app.post("/research/stream")
+async def post_research_stream(req: ResearchRequest):
+    """Same as /research, but streams the agent's progress as it happens, as
+    newline-delimited JSON (one event per line, like /models/pull):
+
+      {"type": "step_start", "step": 1, "final": false}
+      {"type": "action", "step": 1, "thought": "...", "tool": "search_documents", "args": {...}}
+      {"type": "step_done", "step": {...}}
+      ... more steps ...
+
+    When a step splits the question up, the events of its researchers come
+    before its step_done:
+
+      {"type": "parts", "questions": ["...", "..."]}
+      {"type": "step_start", ..., "part": 0}   any event above, "part" = which one
+      {"type": "part_done", "part": 0, "error": null}
+
+    The last line is
+
+      {"type": "done", ...the same fields as the /research response...}
+
+    or {"type": "error", "detail": "..."} as the last line if the run fails.
+    The dashboard uses this to show the agent's thinking live.  Closing the
+    connection stops the run: that is what its Stop button does.
     """
     await _require_project(req.project_id)
 
+    async def run(on_event: agent.OnEvent) -> dict:
+        return _research_response(req, await _run_research(req, on_event)).model_dump()
+
+    return _event_stream(run)
+
+
+async def _run_research(req: ResearchRequest, on_event: agent.OnEvent | None = None) -> agent.AgentResult:
+    earlier = await store.history(req.project_id, req.session_id, limit=6) if req.session_id else []
+    tools, llm, limits = _research_setup(req, on_event, earlier)
+    start = agent.after_conversation(req.message, tools, limits.max_steps, earlier)
+    result = await agent.run_agent(req.message, tools, llm, limits, on_event, start)
+    await _save_research(req, result)
+    return result
+
+
+def _research_setup(
+    req: ResearchRequest, on_event: agent.OnEvent | None = None, earlier: Sequence[dict] = (),
+):
+    """(tools, llm, limits) for one /research request.  on_event is for the
+    researchers it may send out; pass the same one to run_agent."""
     max_steps = settings.research_max_steps
     if req.max_steps is not None:
         max_steps = min(req.max_steps, max_steps)
     limits = agent.AgentLimits(
         max_steps=max_steps,
         max_tokens=settings.research_max_tokens,
+        max_total_tokens=settings.deep_research_max_tokens,
         max_cost_usd=settings.research_max_cost_usd,
         input_price_per_million=settings.llm_input_price_per_million,
         output_price_per_million=settings.llm_output_price_per_million,
     )
-    tools = agent.production_tools(
+    # What the user typed decides which URLs may be opened.  Never the earlier
+    # answers: a model wrote those.
+    typed = [m["content"] for m in earlier if m["role"] == "user"] + [req.message]
+    tools = chat_pipeline.production_tools(
         _chat_deps(), req.project_id, web=req.web_search,
-        question=req.message, page_chars=settings.research_page_chars,
+        question="\n".join(typed), page_chars=settings.research_page_chars,
     )
-    result = await agent.run_agent(req.message, tools, chat_with_usage, limits)
+    tools, llm = deep_research.research_tools(
+        req.message, tools, chat_with_usage,
+        deep_research.DeepLimits(
+            max_questions=settings.deep_research_max_questions,
+            max_rounds=settings.deep_research_max_rounds,
+            max_tokens=settings.deep_research_max_tokens,
+            max_cost_usd=settings.research_max_cost_usd,
+            parallel=settings.llm_parallel,
+            agent=_researcher_limits(),
+        ),
+        on_event,
+    )
+    return tools, llm, limits
 
+
+async def _save_research(req: ResearchRequest, result: agent.AgentResult) -> None:
+    """Save the turn like a chat turn.  A failure is only logged: the answer
+    took minutes and money, so the user must still get it."""
+    if not req.session_id or not result.answer.strip():
+        return
+    try:
+        await asyncio.shield(chat_pipeline.save(
+            _chat_deps(), req.project_id, req.session_id, req.message, None, result.answer, result.citations,
+        ))
+    except Exception:
+        logger.exception("could not save the research turn")
+
+
+def _researcher_limits() -> agent.AgentLimits:
+    """The most one researcher may use, on /research and /research/deep."""
+    return agent.AgentLimits(
+        max_steps=settings.deep_research_max_steps,
+        max_tokens=settings.research_max_tokens,
+        input_price_per_million=settings.llm_input_price_per_million,
+        output_price_per_million=settings.llm_output_price_per_million,
+    )
+
+
+def _research_response(req: ResearchRequest, result: agent.AgentResult) -> ResearchResponse:
     logger.info(
         "research[%s]: stop=%s steps=%d tokens=%d cost=%s",
         req.project_id, result.stop_reason, len(result.steps),
@@ -1046,15 +1249,80 @@ async def post_research(req: ResearchRequest) -> ResearchResponse:
             Citation(ref=c.ref, source=c.source, chunk_index=c.chunk_index, text=c.text)
             for c in result.citations
         ],
-        steps=[
-            ResearchStep(
-                step=s.step, thought=s.thought, tool=s.tool, args=s.args,
-                observation=s.observation, error=s.error,
-                prompt_tokens=s.usage.prompt_tokens,
-                completion_tokens=s.usage.completion_tokens,
-            )
-            for s in result.steps
+        steps=[ResearchStep(**agent.step_to_dict(s)) for s in result.steps],
+        prompt_tokens=result.usage.prompt_tokens,
+        completion_tokens=result.usage.completion_tokens,
+        total_tokens=result.usage.total_tokens,
+        cost_usd=result.cost_usd,
+    )
+
+
+def _budget(requested: float | None, setting: float) -> float:
+    """A request can lower a budget but not raise it.  A setting of 0 is no limit."""
+    if requested is None:
+        return setting
+    return min(requested, setting) if setting else requested
+
+
+@app.post("/research/deep", response_model=DeepResearchResponse)
+async def post_deep_research(req: DeepResearchRequest) -> DeepResearchResponse:
+    """Research a broad question and write a cited report (deep_research.py):
+    plan, research the parts in parallel, check for gaps, write.
+
+    Takes minutes rather than seconds, and answers only when it is done.
+    Stateless: it reads no history and saves nothing.
+    """
+    await _require_project(req.project_id)
+
+    researcher = _researcher_limits()
+    if req.max_cost_usd is not None and not researcher.prices_known:
+        # Ignoring it would mean spending without the limit the user asked for.
+        raise HTTPException(
+            400,
+            "max_cost_usd needs LLM_INPUT_PRICE_PER_MILLION and LLM_OUTPUT_PRICE_PER_MILLION "
+            "to be set.  Use max_tokens instead.",
+        )
+    limits = deep_research.DeepLimits(
+        max_questions=settings.deep_research_max_questions,
+        max_rounds=min(req.max_rounds or settings.deep_research_max_rounds, settings.deep_research_max_rounds),
+        max_tokens=int(_budget(req.max_tokens, settings.deep_research_max_tokens)),
+        max_cost_usd=_budget(req.max_cost_usd, settings.deep_research_max_cost_usd),
+        parallel=settings.llm_parallel,
+        evidence_chars=settings.deep_research_evidence_chars,
+        agent=researcher,
+    )
+    # Built from the user's own message: it decides which URLs may be opened.
+    tools = chat_pipeline.production_tools(
+        _chat_deps(), req.project_id, web=req.web_search,
+        question=req.message, page_chars=settings.research_page_chars,
+    )
+    enabled_map = await document_state_store.get_enabled_map(req.project_id)
+    sources = [
+        s.source for s in await rag.list_sources(req.project_id, vstore, enabled_map=enabled_map) if s.enabled
+    ]
+    result = await deep_research.run_deep_research(req.message, tools, chat_with_usage, limits, sources)
+
+    logger.info(
+        "deep research[%s]: stop=%s findings=%d tokens=%d cost=%s",
+        req.project_id, result.stop_reason, len(result.findings),
+        result.usage.total_tokens, result.cost_usd,
+    )
+    return DeepResearchResponse(
+        report=result.report,
+        stop_reason=result.stop_reason,
+        citations=[
+            Citation(ref=c.ref, source=c.source, chunk_index=c.chunk_index, text=c.text)
+            for c in result.citations
         ],
+        findings=[
+            DeepResearchFinding(
+                question=f.question, why=f.why, round=f.round, answer=f.answer,
+                error=f.error, steps=[ResearchStep(**agent.step_to_dict(s)) for s in f.steps],
+            )
+            for f in result.findings
+        ],
+        uncited=result.uncited,
+        warnings=result.warnings,
         prompt_tokens=result.usage.prompt_tokens,
         completion_tokens=result.usage.completion_tokens,
         total_tokens=result.usage.total_tokens,

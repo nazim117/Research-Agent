@@ -21,7 +21,30 @@
 
 // ─── Shared test fixtures ─────────────────────────────────────────────────────
 
+const researchStep = (step, fields) => ({
+  step, thought: '', tool: null, args: {}, observation: '', error: null,
+  prompt_tokens: 100, completion_tokens: 20, ...fields,
+});
+
 export const FIXTURES = {
+  // A two-step /research/stream run: one search, then the answer.
+  researchEvents: [
+    { type: 'step_start', step: 1, final: false },
+    { type: 'action', step: 1, thought: 'I should look for the launch plan.', tool: 'search_documents', args: { query: 'launch date' } },
+    { type: 'step_done', step: researchStep(1, {
+      thought: 'I should look for the launch plan.', tool: 'search_documents', args: { query: 'launch date' },
+      observation: 'search_documents results:\n\n[1] source: plan.md (chunk 0)\nLaunch is planned for March.',
+    }) },
+    { type: 'step_start', step: 2, final: false },
+    { type: 'action', step: 2, thought: 'The plan says March.', tool: null, args: {} },
+    { type: 'step_done', step: researchStep(2, { thought: 'The plan says March.' }) },
+    {
+      type: 'done', answer: 'The launch is planned for March [1].', stop_reason: 'answered',
+      citations: [{ ref: 1, source: 'plan.md', chunk_index: 0 }],
+      steps: [], prompt_tokens: 200, completion_tokens: 40, total_tokens: 240, cost_usd: null,
+    },
+  ],
+
   project: { id: 'proj-1', name: 'Test Project', created_at: '2026-01-01T00:00:00' },
   project2: { id: 'proj-2', name: 'Another Project', created_at: '2026-01-02T00:00:00' },
 
@@ -69,6 +92,17 @@ export const FIXTURES = {
  *     decisions, risks, briefing, standup }
  *   Each value replaces the entire default response body for that endpoint.
  */
+// A chat turn that the first search (step 0) was enough for.
+const chatEvents = ({ reply, citations }) => [
+  { type: 'step_start', step: 0, final: false },
+  { type: 'action', step: 0, thought: '', tool: 'search_documents', args: { query: 'the message' } },
+  { type: 'step_done', step: researchStep(0, { tool: 'search_documents', args: { query: 'the message' } }) },
+  { type: 'step_start', step: 1, final: false },
+  { type: 'action', step: 1, thought: 'The notes say it.', tool: null, args: {} },
+  { type: 'step_done', step: researchStep(1, { thought: 'The notes say it.' }) },
+  { type: 'done', reply, citations, stop_reason: 'answered', total_tokens: 120, cost_usd: null },
+];
+
 export async function mockApi(page, overrides = {}) {
   // Clear localStorage before each test so project selection doesn't bleed.
   // Mark onboarding as done: on a first visit the setup wizard opens over the
@@ -104,8 +138,17 @@ export async function mockApi(page, overrides = {}) {
     }
 
     // ── Chat ─────────────────────────────────────────────────────────────────
-    if (method === 'POST' && path === '/chat') {
-      return respond(overrides.chat ?? FIXTURES.chatReply);
+    if (method === 'POST' && (path === '/chat/stream' || path === '/research/stream')) {
+      // Newline-delimited JSON, one agent event per line.  Fulfilled in one
+      // go: the dashboard parses it exactly as it would a live stream.
+      const events = path === '/chat/stream'
+        ? overrides.chatEvents ?? chatEvents(overrides.chat ?? FIXTURES.chatReply)
+        : overrides.researchEvents ?? FIXTURES.researchEvents;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/x-ndjson',
+        body: events.map(e => JSON.stringify(e)).join('\n') + '\n',
+      });
     }
     if (method === 'GET' && /\/history$/.test(path)) {
       return respond(overrides.history ?? []);

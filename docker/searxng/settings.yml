@@ -17,3 +17,8 @@ search:
   formats:
     - html
     - json
+
+# Don't enable Bing without checking its results.  On 2026-12-25, with Bing,
+# Brave and Qwant on, every query got unrelated pages (by the look of the
+# links, from Bing).  That is worse than an error, because it hides that
+# nothing was found.

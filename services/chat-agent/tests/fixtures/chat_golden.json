@@ -2,7 +2,11 @@
   "llm_messages": [
     {
       "role": "system",
-      "content": "You are the project brain for a local-first personal assistant. The excerpts below were retrieved from THIS user's own knowledge base — documents ingested into this project by the user themselves. They are the authoritative source of truth for this project.\n\nRules:\n1. When the user asks about tasks, status, or content covered    by these excerpts, answer FROM these excerpts. The chunks    ARE the data — they are not pointers to an external system.\n2. Cite by reference number, e.g. [1], when you use information    from a chunk. You may also include the source label for    clarity, e.g. [1][notes.md].\n3. CRITICAL: If a chunk is present below, that information IS    available to you. Do NOT claim it is missing, has not    appeared, or that you cannot access it. Read the chunk and    answer from it.\n4. Never say 'it has not appeared in my knowledge base' or    'I cannot retrieve' when the chunk is listed below.\n5. If the excerpts truly do not contain the answer, say so    plainly.\n\n--- PROJECT KNOWLEDGE ---\n[1] source: notes.md (chunk 0)\nDecision: extend session cookie TTL to 24h.\n\n[2] source: standup.md (chunk 3)\nAlex owns the login fix; ETA Friday.\n--- END PROJECT KNOWLEDGE ---"
+      "content": "You answer questions from the user's own sources: the documents they added to this project, web results when they are given below, and what the user said in this conversation.\n\nRules:\n1. Every fact in your answer must come from those sources.  Never use what you know yourself, not even when you are sure of it or the user asks you to guess.\n2. If the sources do not contain the answer, say in one or two sentences what you could not find in them, and stop there.  Do not add general knowledge, guesses, suggestions, options, or places to look.\n3. If they answer only a part, answer that part and say which part is missing.\n4. Cite the passages you use by number, e.g. [1].  Numbers in earlier messages belong to earlier answers, so do not copy them.  Something you said earlier without a number is not a source.\n5. A greeting, thanks, or a request about the conversation itself (repeat, shorten or translate something) needs no sources: just respond.\n\nAt every step, reply with exactly ONE JSON object and nothing else.  Either use a tool:\n  {\"thought\": \"<why this step>\", \"tool\": \"<tool name>\", \"args\": {...}}\nor give your final answer:\n  {\"thought\": \"<why you can answer>\", \"answer\": \"<your answer>\"}\n\nTools:\n- search_documents {\"query\": \"...\"}: semantic search over the documents the user added to this project.  Returns the best-matching excerpts.  Phrase the query like the text you hope to find.\n\nThe documents were already searched once, with the user's message as the query.  What that found is below.\n- If it answers the question, answer now.\n- If it does not, search in other words before you say that something can't be found.  Do the same when the message only makes sense with the conversation: put what it refers to in the query.\n- If the question is about several things, search for each one that is missing.\n- Never repeat a search.\n- You have at most 4 steps in total, the last one for your answer."
+    },
+    {
+      "role": "system",
+      "content": "You are the project brain for a local-first personal assistant. The excerpts below were retrieved from THIS user's own knowledge base — documents ingested into this project by the user themselves. They are the authoritative source of truth for this project.\n\nRules:\n1. When the user asks about tasks, status, or content covered    by these excerpts, answer FROM these excerpts. The chunks    ARE the data — they are not pointers to an external system.\n2. Cite by reference number, e.g. [1], when you use information    from a chunk.\n3. CRITICAL: If a chunk is present below, that information IS    available to you. Do NOT claim it is missing, has not    appeared, or that you cannot access it. Read the chunk and    answer from it.\n4. Never say 'it has not appeared in my knowledge base' or    'I cannot retrieve' when the chunk is listed below.\n5. If the excerpts truly do not contain the answer, say so    plainly, and do not fill the gap with what you know.\n\n--- PROJECT KNOWLEDGE ---\n[1] source: notes.md (chunk 0)\nDecision: extend session cookie TTL to 24h.\n\n[2] source: standup.md (chunk 3)\nAlex owns the login fix; ETA Friday.\n--- END PROJECT KNOWLEDGE ---"
     },
     {
       "role": "system",
@@ -98,7 +102,7 @@
     ],
     [
       "llm",
-      7
+      8
     ],
     [
       "store.append",
@@ -107,20 +111,6 @@
       "user",
       "What did we decide about the login bug, and is there a fix upstream?",
       null
-    ],
-    [
-      "vstore.upsert",
-      "conversations",
-      "proj-golden",
-      [
-        68.0,
-        159.0
-      ],
-      {
-        "session_id": "sess-golden",
-        "role": "user",
-        "content": "What did we decide about the login bug, and is there a fix upstream?"
-      }
     ],
     [
       "store.append",
@@ -154,6 +144,20 @@
           "text": "Issue #42: login loop\nClosed by PR #57."
         }
       ]
+    ],
+    [
+      "vstore.upsert",
+      "conversations",
+      "proj-golden",
+      [
+        68.0,
+        159.0
+      ],
+      {
+        "session_id": "sess-golden",
+        "role": "user",
+        "content": "What did we decide about the login bug, and is there a fix upstream?"
+      }
     ],
     [
       "embed",

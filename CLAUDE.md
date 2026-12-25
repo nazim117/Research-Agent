@@ -63,6 +63,9 @@ python -m evals check                                   # validate the labeled d
 python -m evals run evals/configs/*.toml --questions    # retrieval-only runs, compared
 python -m evals run evals/configs/baseline.toml --judge # + answers and faithfulness
 python -m evals run evals/configs/baseline.toml evals/configs/agent.toml --judge  # agent vs plain RAG
+python -m evals run evals/configs/{baseline,chat}.toml --judge  # /chat with one call vs its loop
+python -m evals run evals/configs/broad_{agent,agent_long,deep}.toml --judge --questions  # deep research vs agent
+python -m evals run evals/configs/broad_{agent,research,deep}.toml --judge --questions  # never / sometimes / always splits
 python -m evals compare evals/runs/A.json evals/runs/B.json
 python -m evals run evals/configs/adversarial.toml evals/configs/agent_adversarial.toml --judge  # prompt injection
 python -m evals grade evals/runs/A.json && python -m evals agreement evals/grades/A.toml  # judge vs human
@@ -109,6 +112,14 @@ ollama pull llama3                                         # only if LLM_PROVIDE
 
 CI lives in `.github/workflows/` (one workflow per component, plus CodeQL,
 secret scan, vuln scan, dependency review).
+Every workflow runs for both `dev` and `main`; a new one should too.
+
+### Branches
+
+Branch from `dev` and open pull requests against `dev`. `main` holds only
+features Nazim has tested: `dev` is merged into `main` when Nazim asks for it,
+never as part of a feature. `main` is still GitHub's default branch, so set the
+base to `dev` explicitly when opening a pull request.
 
 ## Architecture
 
@@ -128,6 +139,12 @@ toggled off so RAG retrieval skips them without deleting chunks.
 
 ### Request flow for `POST /chat` (`chat_pipeline.py`)
 
+Answers come from sources only (documents, requested web results, what the user
+said), never from the model's own knowledge. If nothing is found, the reply says
+so and stops: no suggestions. The rule is `_SOURCES_ONLY`, always the first
+system message. `POST /chat/stream` is the same turn as NDJSON events (the
+dashboard uses it; the extension uses `/chat`); a stopped turn saves nothing.
+
 `main.post_chat` only validates the project, builds a `ChatDeps` from
 `main`'s module globals *per request* (so tests patching `main.embed`,
 `main.store`, `main.vstore`, `main.web_tools.web_search`, `main.chat_with_usage`,
@@ -140,14 +157,20 @@ which runs four steps an eval harness or agent loop can also call alone:
    `conversations` (memory), then `deps.retriever` (default
    `rag.DenseRetriever`, top `RAG_TOP_K`) over `documents` minus
    disabled sources — all filtered by `project_id`. If the request has
-   `web_search: true` (a UI toggle — the LLM never decides this itself), call
+   `web_search: true` (API only, the dashboard no longer sends it), call
    `web_tools.web_search`; a `WebToolError` degrades to a note in the
    prompt, not a 500.
 2. **`build_prompt`** (pure, no I/O): refusal filtering, memory-hit and
-   chunk dedup, citation numbering, and all system-message text. Order: doc
-   chunks → web results → memory hits → recent history → user message. Doc
+   chunk dedup, citation numbering, and all system-message text. Order: rules →
+   doc chunks (or a note that none matched) → web results → memory hits → recent history → user message. Doc
    chunks and web results share one `[N]` numbering.
-3. **`generate`**: `llm.chat_with_usage` → `LLMResult(text, usage)`. Backend
+3. **`answer`**: `agent.run_agent` from an `agent.Start` (this prompt, its
+   citations, the search already done). One call when the first search was
+   enough; else the model calls `search_documents` in its own words, at most
+   `CHAT_MAX_STEPS` calls. No web tools and no researchers here: those are
+   Research. `_check_sources` is the sources-only rule in code: an answer that
+   cites nothing goes back to the model once, and one that cites only sources
+   that don't exist becomes `NOT_FOUND`. The LLM is `llm.chat_with_usage` → `LLMResult(text, usage)`. Backend
    is `ollama` or `openai_compatible`, fixed by `LLM_PROVIDER` at deploy time
    (`openai_compatible` covers OpenAI, Claude via Anthropic's
    OpenAI-compatible endpoint, Grok, Groq, DeepSeek, GitHub Models, etc.,
@@ -164,14 +187,16 @@ still shows what the model read after its document is re-ingested or deleted.
 `ConversationStore.history()` leaves citations out because its rows go
 straight to the LLM; the UI's route uses `history_with_citations()`. In the
 dashboard, `remarkCitations.js` turns `[N]` into buttons and `Citations.jsx`
-renders them and the passage dialog.
+renders them and the passage dialog. Answers are GFM markdown, for tables;
+`remarkTableEnd.js` keeps text right below a table out of it.
 
 ### The agent: `POST /research` (`agent.py`)
 
 A second answer path next to `/chat`. Instead of one retrieval and one LLM
 call, the model works in a loop: each step it replies with one JSON object,
 either `{"tool": ..., "args": {...}}` or `{"answer": ...}`. The loop runs the
-tool, sends the result back as the next message, and repeats. JSON in the
+tool, sends the result back as the next message, and repeats. An exact repeat
+of a call that gave a result is refused. JSON in the
 reply rather than a provider's native tool calling, so it works with every
 backend `llm.py` supports. Tools: `search_documents`
 (`chat_pipeline.retrieve_documents`, the document half of `retrieve`, split
@@ -186,10 +211,46 @@ prompt. Limits: `RESEARCH_MAX_STEPS` (the last step is
 told to answer), `RESEARCH_MAX_TOKENS` (token budget across calls) and
 `RESEARCH_MAX_COST_USD` (only with `LLM_INPUT/OUTPUT_PRICE_PER_MILLION` set).
 Budgets are checked after each call, and the final step is forced early when
-one more call of the same size would cross the budget. `/research` is
-stateless: it reads no history and saves nothing. Tools are passed into
+one more call of the same size would cross the budget. A run that is already
+over still gets that final step, so it always ends in an answer. With a
+`session_id` (the dashboard sends one), `/research` gets the last 6 messages, cut
+short, to understand a follow-up (`agent.after_conversation`; they are not a
+source), and saves the turn with `chat_pipeline.save`. Without it, it reads and
+saves nothing. Tools are passed into
 `run_agent`, so the eval harness runs the same loop on its own throwaway
-project (`mode = "agent"` in an eval config).
+project (`mode = "agent"` in an eval config). `POST /research/stream` runs
+the same loop with `run_agent`'s `on_event` hook and streams `step_start` /
+`action` / `step_done` events as NDJSON, then a `done` event with the full
+response. The dashboard's Web Search button uses it to show the agent's steps
+live (`AgentTrace` in `App.jsx`) and always sends `web_search: true`: there is
+no separate research button.
+While it runs and the text box is empty, Send is a Stop button. It aborts the
+request; the server notices the closed connection and cancels the run.
+
+There is one research mode: the agent decides how deep to go. Its
+`research_parts` tool (`deep_research.research_parts_tool`) sends out up to
+`DEEP_RESEARCH_MAX_QUESTIONS` researchers in parallel, each a `run_agent` loop
+without that tool, and returns their answers as one observation (`Delegated`),
+renumbered to the run's citations. The step then has `parts`. The agent's own
+LLM calls and theirs share one `_Budget`; once it has split,
+`DEEP_RESEARCH_MAX_TOKENS` covers the whole run and `RESEARCH_MAX_COST_USD`
+always does.
+
+### Deep research: `POST /research/deep` (`deep_research.py`)
+
+The fixed pipeline that always splits. The app doesn't use it: it is the
+baseline to compare `/research` with, to be removed once that is as good. One LLM call plans up to `DEEP_RESEARCH_MAX_QUESTIONS`
+sub-questions after seeing what the project's documents say, each gets its own
+`agent.run_agent` loop in parallel, a gap check asks follow-ups for the next
+round, and one call writes a report from the passages the researchers cited.
+Rules that live in code: `_Budget` (every LLM call goes through its `call`,
+which also caps parallel calls; `share` splits what is left between
+researchers and keeps some for the report), `merge_findings` (one citation
+numbering across researchers) and `uncited_blocks` (paragraphs without a valid
+`[N]` get one correction, then are returned in `uncited`). Build the tools from
+the user's own message, never from a planned sub-question, or a URL the model
+wrote gets onto the allowlist. A request may lower the `DEEP_RESEARCH_*`
+budgets, not raise them. Nothing is saved. Eval mode: `mode = "deep"`.
 
 `tests/test_chat_golden.py` snapshots the exact prompt, response and I/O call
 order of one rich turn (`tests/fixtures/chat_golden.json`). If you change
@@ -217,7 +278,8 @@ snapshot diff. The fixture is force-added because `.gitignore` ignores
 `projects.py`, `memory.py` (conversation history), `vectors.py` (Qdrant wrapper
 + project filtering), `embeddings.py`, `rag.py` (chunk/ingest/retrieve, plus
 the swappable `Chunker` / `Retriever` protocols), `chat_pipeline.py` (the
-`/chat` steps above), `agent.py` (the `/research` loop), `web_tools.py`
+`/chat` steps above), `agent.py` (the `/research` loop), `deep_research.py`
+(`/research/deep`), `web_tools.py`
 (`web_search`, `web_fetch`), `fetch_guard.py` (public addresses only),
 `web_pages.py` (`read_page` helpers), `llm.py` (provider
 dispatch, plus the `LLM_MAX_TOKENS` / `LLM_TIMEOUT_S` limits), `transcript.py`, `flashcards.py`,
