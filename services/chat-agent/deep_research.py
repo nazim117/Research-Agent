@@ -69,9 +69,10 @@ logger = logging.getLogger("uvicorn.error")
 # Rough size of a token, for estimating a call before it is made.
 _CHARS_PER_TOKEN = 4
 # Below this a researcher can't search, read something and still answer.
-_MIN_RESEARCHER_TOKENS = 8_000
+_MIN_RESEARCHER_TOKENS = 10_000
 # Kept back for the report: room for the reply on top of the passages, and at
 # most this share of the budget, so a small budget still leaves some to search.
+# With a dollar budget, the same amounts at the model's prices.
 _REPORT_REPLY_TOKENS = 4_000
 _REPORT_SHARE = 0.4
 # Waits before trying again when a provider says it is busy (429 or 503).
@@ -191,10 +192,15 @@ class _Budget:
             if n:
                 each = replace(each, max_tokens=min(each.max_tokens or free, free // n))
         if limits.max_cost_usd and each.prices_known:
-            free_usd = limits.max_cost_usd * (1 - _REPORT_SHARE) - self.cost_usd()
-            if free_usd <= 0:
-                n = 0
-            elif n:
+            reserve_usd = min(
+                each.cost_usd(TokenUsage(limits.evidence_chars // _CHARS_PER_TOKEN, _REPORT_REPLY_TOKENS)),
+                limits.max_cost_usd * _REPORT_SHARE,
+            )
+            free_usd = max(0.0, limits.max_cost_usd - reserve_usd - self.cost_usd())
+            # A few researchers who can finish beat many who can only start.
+            least_usd = each.cost_usd(TokenUsage(int(_MIN_RESEARCHER_TOKENS * 0.9), int(_MIN_RESEARCHER_TOKENS * 0.1)))
+            n = min(n, int(free_usd / least_usd))
+            if n:
                 each = replace(each, max_cost_usd=free_usd / n)
         return n, each
 
@@ -357,7 +363,8 @@ def _researcher_question(ask: Ask, question: str) -> str:
         f"{ask.question}\n\n"
         "This is one part of a larger question that others are working on too:\n"
         f"{question}\n\n"
-        "Answer only your part.  Try the project's documents first.  Be specific (names, "
+        "Answer only your part.  Look where the answer most likely is: the project's documents "
+        "for the user's own work, the web (if you can search it) for public facts.  Be specific (names, "
         "numbers, dates) and cite a source for every statement.  If sources disagree, "
         "say so and cite both.  If part of it can't be found, say which part."
     )
@@ -579,7 +586,7 @@ def research_parts_tool(
                 f"### {p.question}\n{p.answer or f'(not answered: {p.error})'}" for p in parts
             )
             if left_out := questions[n:]:
-                text += "\n\nNot researched, because the limit was reached:\n" + "\n".join(f"- {q}" for q in left_out)
+                text += "\n\nNot researched, because the budget or the number of researchers ran out.  Say so in your answer:\n" + "\n".join(f"- {q}" for q in left_out)
             return text
 
         # The agent itself waits while they work, so all of this was theirs.

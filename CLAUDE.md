@@ -196,7 +196,8 @@ prompt. Limits: `RESEARCH_MAX_STEPS` (the last step is
 told to answer), `RESEARCH_MAX_TOKENS` (token budget across calls) and
 `RESEARCH_MAX_COST_USD` (only with `LLM_INPUT/OUTPUT_PRICE_PER_MILLION` set).
 Budgets are checked after each call, and the final step is forced early when
-one more call of the same size would cross the budget. `/research` is
+one more call of the same size would cross the budget. A run that is already
+over still gets that final step, so it always ends in an answer. `/research` is
 stateless: it reads no history and saves nothing. Tools are passed into
 `run_agent`, so the eval harness runs the same loop on its own throwaway
 project (`mode = "agent"` in an eval config). `POST /research/stream` runs

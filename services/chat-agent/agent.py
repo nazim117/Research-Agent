@@ -33,9 +33,10 @@
 #   - max_total_tokens: the same once the work was split up, researchers included.
 #   - max_cost_usd: a dollar budget, enforced only when prices are known.
 # Budgets are checked AFTER each call (you can't know a call's cost before it
-# runs), so one call can overshoot.  To leave room for an answer, the loop
+# runs), so a run can overshoot.  To leave room for an answer, the loop
 # forces the final step early when the next call would likely cross the
-# budget (estimated as "about as big as the last call").
+# budget (estimated as "about as big as the last call").  Already over it, the
+# model still gets that final step: without an answer, all of it was wasted.
 #
 # Tools are passed in, not hard-coded, so production (documents + web) and
 # the eval harness (documents only, from a throwaway project) share the loop.
@@ -425,6 +426,14 @@ def parse_action(text: str) -> dict:
     raise ValueError("no JSON object in the reply")
 
 
+def _args(action: dict) -> dict:
+    """The arguments of a tool call.  Models also write them next to "tool"
+    instead of inside "args"; what they mean is just as clear."""
+    beside = {k: v for k, v in action.items() if k not in ("thought", "tool", "args")}
+    inside = action.get("args")
+    return {**beside, **inside} if isinstance(inside, dict) else beside
+
+
 def _add(a: TokenUsage, b: TokenUsage) -> TokenUsage:
     return TokenUsage(
         a.prompt_tokens + b.prompt_tokens,
@@ -510,7 +519,7 @@ async def run_agent(
             step.thought = str(action.get("thought", ""))
             if "answer" not in action:
                 step.tool = str(action.get("tool"))
-                step.args = action.get("args") if isinstance(action.get("args"), dict) else {}
+                step.args = _args(action)
             await emit({
                 "type": "action", "step": n, "thought": step.thought,
                 "tool": step.tool, "args": step.args,
@@ -598,11 +607,8 @@ async def run_agent(
         logger.info("research step %d: tool=%s args=%s error=%s", n, step.tool, step.args, step.error)
         await emit(step_done_event(step))
 
-        # Budget: stop now if already over, or make the next step the last if
-        # one more call about the size of this one would cross the line.
-        # What researchers found is worth one more call to write it up.
-        if over_budget(usage) and not step.parts:
-            return result("", "budget")
+        # Budget: make the next step the last if one more call about the size of
+        # this one would cross the line.
         if over_budget(_add(usage, reply.usage)):
             force_final = True
 

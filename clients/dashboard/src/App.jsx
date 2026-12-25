@@ -489,7 +489,7 @@ const countLabel = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 const STOP_LABELS = {
   max_steps: 'hit the step limit',
-  budget: 'hit the token budget',
+  budget: 'hit the token or cost limit',
   llm_error: 'the model call failed',
 };
 
