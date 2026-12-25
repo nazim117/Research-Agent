@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { IconX } from './icons.jsx';
 import remarkCitations from './remarkCitations.js';
+import remarkTableEnd from './remarkTableEnd.js';
 
 // Citations — { ref, source, chunk_index, text } as returned by /chat, /research
 // and /history. `text` is the passage the model was given.
@@ -13,8 +15,15 @@ export function CitedMarkdown({ text, citations, onOpen }) {
   const { plugins, components } = useMemo(() => {
     const byRef = new Map((citations ?? []).map(c => [c.ref, c]));
     return {
-      plugins: [[remarkCitations, { refs: [...byRef.keys()] }]],
+      // GFM adds tables.  Without singleTilde, "~5 to ~10" would be struck through.
+      plugins: [[remarkGfm, { singleTilde: false }], remarkTableEnd, [remarkCitations, { refs: [...byRef.keys()] }]],
       components: {
+        // In a box of its own, so that a wide table scrolls instead of the page.
+        table: ({ children }) => (
+          <div className="table-scroll" tabIndex={0} role="region" aria-label="Table">
+            <table>{children}</table>
+          </div>
+        ),
         'citation-ref': ({ node }) => {
           const citation = byRef.get(node.properties.refNumber);
           return (

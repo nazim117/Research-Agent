@@ -160,6 +160,18 @@ test.describe('citation passages', () => {
     await expect(message.locator('code')).toHaveText('items[1]');
   });
 
+  test('a table is shown as a table, with its citations', async ({ page }) => {
+    // The table follows its intro without an empty line, as models write it.
+    const message = await ask(page, 'Here it is.\n| Product | Licence |\n|---|---|\n| Ant | MIT [1][2] |\n| Bee | BSD [1], ~5 or ~10 |\nDone [2].');
+    await expect(message.getByRole('columnheader')).toHaveText(['Product', 'Licence']);
+    await expect(message.getByRole('row')).toHaveCount(3);
+    await expect(message.getByRole('row').nth(2)).toContainText('~5 or ~10');
+    // Text right below the table is not one more row.
+    await expect(message.getByRole('paragraph').last()).toHaveText('Done 2.');
+    await message.getByRole('cell').nth(1).getByTestId('citation-ref').first().click();
+    await expect(page.getByTestId('passage-text')).toHaveText(citations[0].text);
+  });
+
   test('markers still work when the model adds its own reference list', async ({ page }) => {
     const message = await ask(page, 'Extended the TTL [1].\n\n[1]: notes.md');
     await message.getByTestId('citation-ref').click();

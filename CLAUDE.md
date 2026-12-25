@@ -187,7 +187,8 @@ still shows what the model read after its document is re-ingested or deleted.
 `ConversationStore.history()` leaves citations out because its rows go
 straight to the LLM; the UI's route uses `history_with_citations()`. In the
 dashboard, `remarkCitations.js` turns `[N]` into buttons and `Citations.jsx`
-renders them and the passage dialog.
+renders them and the passage dialog. Answers are GFM markdown, for tables;
+`remarkTableEnd.js` keeps text right below a table out of it.
 
 ### The agent: `POST /research` (`agent.py`)
 

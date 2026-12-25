@@ -511,6 +511,18 @@ body.pane-resizing * { user-select: none; }
   border-left: 3px solid var(--border); padding-left: 12px;
   color: var(--text-2); margin: 8px 0;
 }
+.table-scroll {
+  overflow-x: auto; margin: 10px 0;
+  border: 1px solid var(--border); border-radius: var(--r);
+}
+.bubble.ai:has(.table-scroll) { max-width: 100%; }
+.table-scroll table { border-collapse: collapse; width: 100%; }
+.table-scroll :is(th, td) {
+  padding: 8px 12px; min-width: 120px; text-align: left; vertical-align: top;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.table-scroll tr:last-child td { border-bottom: none; }
+.table-scroll th { background: var(--bg-raised); font-weight: 600; }
 
 /* ─── Sources panel (Step 9 citations) ───────────────────── */
 .sources-panel { margin-top: 8px; font-size: 11px; color: var(--text-3); }
@@ -805,7 +817,7 @@ svg[aria-hidden="true"] { display: inline-block; vertical-align: -0.15em; flex-s
   background: var(--accent-subtle); color: var(--accent);
   border: none; border-radius: var(--r-sm); cursor: pointer;
   font: inherit; font-size: 11px; font-weight: 600; line-height: 1.5;
-  padding: 1px 6px; margin: 0 1px;
+  padding: 1px 6px; margin: 1px 2px;
   transition: background var(--t), color var(--t);
 }
 .citation-ref:hover { background: var(--accent); color: var(--bg-canvas); }
