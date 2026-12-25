@@ -47,8 +47,8 @@ from typing import Any
 from fastapi import HTTPException
 
 from llm import LLMResult, TokenUsage
-from mcp_client import MCPError
 from web_pages import UrlAllowlist, page_text, split_passages
+from web_tools import WebToolError
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -106,15 +106,19 @@ def document_search_tool(search: Callable[[str], Awaitable[list]]) -> Tool:
     )
 
 
-def web_search_tool(mcp: Any, limit: int = 5, allowed: UrlAllowlist | None = None) -> Tool:
-    """Web search through mcp-server (SearXNG, Brave or DuckDuckGo).  Every
-    URL found is added to `allowed`, so that read_page may open it."""
+def web_search_tool(
+    search: Callable[..., Awaitable[list[dict]]],
+    limit: int = 5,
+    allowed: UrlAllowlist | None = None,
+) -> Tool:
+    """Web search.  search(query, limit=...) is web_tools.web_search or a
+    stand-in.  Every URL found is added to `allowed`, so that read_page may
+    open it."""
     async def run(args: dict) -> list[Source]:
         try:
-            response = await mcp.call("web_search", {"query": _query_arg(args), "limit": limit})
-        except MCPError as exc:
+            results = await search(_query_arg(args), limit=limit)
+        except WebToolError as exc:
             raise ToolError(f"web search failed: {exc}") from exc
-        results = response.get("results") or []  # null from Go when nothing was found
         if allowed is not None:
             for r in results:
                 allowed.add(r.get("url", ""))
@@ -133,8 +137,11 @@ def web_search_tool(mcp: Any, limit: int = 5, allowed: UrlAllowlist | None = Non
     )
 
 
-def read_page_tool(mcp: Any, allowed: UrlAllowlist, page_chars: int = 12_000) -> Tool:
-    """Open a web page and return its text as numbered passages.
+def read_page_tool(
+    fetch: Callable[[str], Awaitable[dict]], allowed: UrlAllowlist, page_chars: int = 12_000,
+) -> Tool:
+    """Open a web page and return its text as numbered passages.  fetch(url)
+    is web_tools.web_fetch or a stand-in.
 
     A long page comes in parts of about page_chars characters, because
     everything a tool returns is sent again with every later LLM call.
@@ -144,8 +151,8 @@ def read_page_tool(mcp: Any, allowed: UrlAllowlist, page_chars: int = 12_000) ->
 
     async def load(url: str) -> tuple[list[list[Source]], bool]:
         try:
-            page = await mcp.call("web_fetch", {"url": url})
-        except MCPError as exc:
+            page = await fetch(url)
+        except WebToolError as exc:
             raise ToolError(f"could not open {url}: {exc}") from exc
         if page.get("status", 0) >= 400:
             raise ToolError(f"{url} answered with HTTP {page['status']}")
@@ -222,8 +229,8 @@ def production_tools(
     )]
     if web:
         allowed = UrlAllowlist(question)
-        tools.append(web_search_tool(deps.mcp, allowed=allowed))
-        tools.append(read_page_tool(deps.mcp, allowed, page_chars))
+        tools.append(web_search_tool(deps.web_search, allowed=allowed))
+        tools.append(read_page_tool(deps.web_fetch, allowed, page_chars))
     return tools
 
 

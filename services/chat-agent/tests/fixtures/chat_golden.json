@@ -92,12 +92,9 @@
       ]
     ],
     [
-      "mcp.call",
       "web_search",
-      {
-        "query": "What did we decide about the login bug, and is there a fix upstream?",
-        "limit": 5
-      }
+      "What did we decide about the login bug, and is there a fix upstream?",
+      5
     ],
     [
       "llm",

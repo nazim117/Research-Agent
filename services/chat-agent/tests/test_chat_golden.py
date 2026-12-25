@@ -7,9 +7,9 @@
 #   (a) the exact messages list sent to the LLM,
 #   (b) the response JSON,
 #   (c) the ordered list of calls to the I/O seams (history, embed,
-#       rag.retrieve, store.append, vstore.search, vstore.upsert, mcp, LLM).
+#       rag.retrieve, store.append, vstore.search, vstore.upsert, web_search, LLM).
 #
-# All I/O is faked — no Qdrant, embeddings service, LLM or mcp-server needed.
+# All I/O is faked — no Qdrant, embeddings service, LLM or web search needed.
 #
 # The first run writes tests/fixtures/chat_golden.json; later runs compare
 # against it.  To accept an intentional change, rerun with UPDATE_GOLDEN=1
@@ -36,14 +36,12 @@ RECENT = [
     {"role": "assistant", "content": "Got it — notes.md says the bug is in the session cookie."},
 ]
 
-WEB_RESPONSE = {
-    "results": [
-        {"title": "Auth lib 2.1 release notes", "url": "https://example.com/auth-2-1",
-         "snippet": "Fixes cookie expiry handling."},
-        {"title": "Issue #42: login loop", "url": "https://example.com/issues/42",
-         "snippet": "Closed by PR #57."},
-    ]
-}
+WEB_RESULTS = [
+    {"title": "Auth lib 2.1 release notes", "url": "https://example.com/auth-2-1",
+     "snippet": "Fixes cookie expiry handling."},
+    {"title": "Issue #42: login loop", "url": "https://example.com/issues/42",
+     "snippet": "Closed by PR #57."},
+]
 
 
 def _vec(text: str) -> list[float]:
@@ -115,9 +113,9 @@ async def _run_turn():
                       sorted(exclude_sources) if exclude_sources else exclude_sources])
         return _chunks()
 
-    async def fake_mcp_call(name, args):
-        calls.append(["mcp.call", name, args])
-        return WEB_RESPONSE
+    async def fake_web_search(query, limit):
+        calls.append(["web_search", query, limit])
+        return WEB_RESULTS
 
     async def fake_llm(messages):
         calls.append(["llm", len(messages)])
@@ -143,9 +141,8 @@ async def _run_turn():
         patch("main.document_state_store.get_disabled_sources",
               new_callable=AsyncMock, return_value={"old.md"}),
         patch("main.chat_with_usage", side_effect=fake_llm),
-        patch("main._mcp") as mcp,
+        patch("main.web_tools.web_search", side_effect=fake_web_search),
     ):
-        mcp.call = AsyncMock(side_effect=fake_mcp_call)
         async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://test") as client:
             resp = await client.post("/chat", json={
                 "project_id": PROJECT_ID,

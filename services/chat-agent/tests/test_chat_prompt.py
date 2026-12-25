@@ -357,16 +357,14 @@ async def test_two_chunks_produce_ordered_citations():
 # See chat_pipeline.retrieve().
 # ---------------------------------------------------------------------------
 
-FAKE_WEB_RESULTS = {
-    "results": [
-        {"title": "Example result", "url": "https://example.com/a", "snippet": "About example A."},
-    ]
-}
+FAKE_WEB_RESULTS = [
+    {"title": "Example result", "url": "https://example.com/a", "snippet": "About example A."},
+]
 
 
 @pytest.mark.asyncio
-async def test_web_search_off_by_default_never_calls_mcp():
-    """Omitting web_search (default False) must never call mcp.call at all."""
+async def test_web_search_off_by_default_never_searches():
+    """Omitting web_search (default False) must never run a search."""
     async def _spy_chat(messages):
         return "answer"
 
@@ -380,9 +378,8 @@ async def test_web_search_off_by_default_never_calls_mcp():
         patch("main.vstore.upsert", new_callable=AsyncMock),
         patch("main._require_project", new_callable=AsyncMock),
         patch("main.document_state_store.get_disabled_sources", new_callable=AsyncMock, return_value=set()),
-        patch("main._mcp") as mcp,
+        patch("main.web_tools.web_search", new_callable=AsyncMock, return_value=FAKE_WEB_RESULTS) as search,
     ):
-        mcp.call = AsyncMock(return_value=FAKE_WEB_RESULTS)
         from main import app
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             resp = await client.post("/chat", json={
@@ -392,13 +389,13 @@ async def test_web_search_off_by_default_never_calls_mcp():
             })
 
     assert resp.status_code == 200
-    mcp.call.assert_not_called()
+    search.assert_not_called()
     assert resp.json()["citations"] == []
 
 
 @pytest.mark.asyncio
 async def test_web_search_on_injects_results_and_citations():
-    """web_search=true calls mcp.call("web_search", ...) and folds results into
+    """web_search=true searches and folds results into
     both the prompt and the citations array, numbered after doc chunks.
     """
     captured_messages = []
@@ -417,9 +414,8 @@ async def test_web_search_on_injects_results_and_citations():
         patch("main.vstore.upsert", new_callable=AsyncMock),
         patch("main._require_project", new_callable=AsyncMock),
         patch("main.document_state_store.get_disabled_sources", new_callable=AsyncMock, return_value=set()),
-        patch("main._mcp") as mcp,
+        patch("main.web_tools.web_search", new_callable=AsyncMock, return_value=FAKE_WEB_RESULTS) as search,
     ):
-        mcp.call = AsyncMock(return_value=FAKE_WEB_RESULTS)
         from main import app
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             resp = await client.post("/chat", json={
@@ -430,9 +426,7 @@ async def test_web_search_on_injects_results_and_citations():
             })
 
     assert resp.status_code == 200
-    mcp.call.assert_awaited_once_with(
-        "web_search", {"query": "What's the latest release of Qdrant?", "limit": 5}
-    )
+    search.assert_awaited_once_with("What's the latest release of Qdrant?", limit=5)
 
     data = resp.json()
     assert data["citations"] == [{"ref": 1, "source": "https://example.com/a", "chunk_index": 0,
@@ -452,7 +446,7 @@ async def test_web_search_failure_degrades_gracefully():
     """If the search backend errors, the chat turn still succeeds — the LLM
     is told the search failed instead of the whole request 500ing.
     """
-    from mcp_client import MCPError
+    from web_tools import WebToolError
 
     captured_messages = []
 
@@ -470,9 +464,9 @@ async def test_web_search_failure_degrades_gracefully():
         patch("main.vstore.upsert", new_callable=AsyncMock),
         patch("main._require_project", new_callable=AsyncMock),
         patch("main.document_state_store.get_disabled_sources", new_callable=AsyncMock, return_value=set()),
-        patch("main._mcp") as mcp,
+        patch("main.web_tools.web_search", new_callable=AsyncMock,
+              side_effect=WebToolError("search backend unreachable")),
     ):
-        mcp.call = AsyncMock(side_effect=MCPError("search backend unreachable"))
         from main import app
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             resp = await client.post("/chat", json={

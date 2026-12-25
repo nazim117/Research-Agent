@@ -3,7 +3,7 @@
 #
 # Each dependency is probed independently (asyncio.gather) so a failure in
 # one never masks or delays the others. Ollama, Qdrant, and the embeddings
-# service are required; Docker and mcp-server are optional (see docstrings
+# service are required; Docker and web search are optional (see the comments
 # for why).
 
 from __future__ import annotations
@@ -12,6 +12,8 @@ import asyncio
 import subprocess
 
 import httpx
+
+from web_tools import search_backend
 
 _PROBE_TIMEOUT = 3.0
 
@@ -48,33 +50,31 @@ async def _check_embeddings(base_url: str) -> dict:
         return {"status": "error", "detail": f"unreachable at {base_url}: {exc}", "required": True}
 
 
-async def _check_mcp_server(mcp_client) -> dict:
-    # Optional: mcp-server only brokers web search and other outbound tool
-    # calls — chat, RAG, and memory all work without it.
-    try:
-        await mcp_client.get_health()
-        return {"status": "ok", "detail": "reachable", "required": False}
-    except Exception as exc:
-        return {"status": "error", "detail": f"unreachable: {exc}", "required": False}
-
-
-async def _check_web_search(mcp_client) -> dict:
+async def _check_web_search(settings) -> dict:
     # Optional: only matters if the user turns on the chat's web-search
-    # toggle. mcp-server reports which backend it's configured to use (and,
-    # for SearXNG, whether it's actually reachable right now) via its own
-    # /health response — see internal/tools/web.go's dispatch order.
-    try:
-        status = await mcp_client.get_web_search_status()
-        backend = status.get("backend", "unknown")
-        if backend == "searxng":
-            if status.get("reachable"):
-                return {"status": "ok", "detail": "SearXNG reachable", "required": False}
-            return {"status": "error", "detail": "SearXNG configured but unreachable", "required": False}
-        if status.get("configured"):
-            return {"status": "ok", "detail": f"using {backend}", "required": False}
-        return {"status": "ok", "detail": f"using {backend} (no API key configured)", "required": False}
-    except Exception as exc:
-        return {"status": "error", "detail": f"could not determine: {exc}", "required": False}
+    # toggle. Only SearXNG is probed: it is ours to keep running, and a call
+    # to Brave or DuckDuckGo would cost quota on every health check.
+    backend = search_backend()
+    if backend == "searxng":
+        url = settings.searxng_base_url
+        try:
+            async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT) as client:
+                r = await client.get(f"{url.rstrip('/')}/")
+                r.raise_for_status()
+            return {"status": "ok", "detail": "SearXNG reachable", "required": False}
+        except Exception as exc:
+            return {
+                "status": "error",
+                "detail": f"SearXNG unreachable at {url}: {exc}",
+                "required": False,
+            }
+    if backend == "brave":
+        return {"status": "ok", "detail": "using brave", "required": False}
+    return {
+        "status": "ok",
+        "detail": f"using {backend} (SEARXNG_BASE_URL and BRAVE_SEARCH_API_KEY not set)",
+        "required": False,
+    }
 
 
 def _check_docker_sync() -> dict:
@@ -103,25 +103,23 @@ async def _check_docker() -> dict:
     return await asyncio.to_thread(_check_docker_sync)
 
 
-async def check_detailed_health(settings, mcp_client) -> dict:
-    """Probe Ollama, Qdrant, the embeddings service, Docker, and mcp-server independently.
+async def check_detailed_health(settings) -> dict:
+    """Probe Ollama, Qdrant, the embeddings service, Docker, and web search independently.
 
     Returns one entry per dependency in the shape the dashboard expects:
     {status: "ok"|"error", detail: str, required: bool}.
     """
-    ollama, qdrant, embeddings, docker, mcp_server, web_search = await asyncio.gather(
+    ollama, qdrant, embeddings, docker, web_search = await asyncio.gather(
         _check_ollama(settings.ollama_base_url),
         _check_qdrant(settings.qdrant_url),
         _check_embeddings(settings.embeddings_base_url),
         _check_docker(),
-        _check_mcp_server(mcp_client),
-        _check_web_search(mcp_client),
+        _check_web_search(settings),
     )
     return {
         "ollama": ollama,
         "qdrant": qdrant,
         "embeddings": embeddings,
         "docker": docker,
-        "mcp_server": mcp_server,
         "web_search": web_search,
     }

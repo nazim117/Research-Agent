@@ -11,7 +11,7 @@
 # memory), and the /research agent (agent.py) runs retrieve_documents as a tool.
 #
 # Everything with I/O comes in through ChatDeps, so callers (and tests) choose
-# the store, vector store, embedder, retriever, LLM and MCP client.
+# the store, vector store, embedder, retriever, LLM and web tools.
 #
 # Project isolation: every read and write here is scoped by project_id — keep
 # it that way for any new step (see CLAUDE.md, "Project isolation").
@@ -24,8 +24,8 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from llm import LLMResult
-from mcp_client import MCPError
 from rag import Chunk, Retriever
+from web_tools import WebToolError
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -40,7 +40,8 @@ class ChatDeps:
     embed: Callable[[str], Awaitable[list[float]]]
     retriever: Retriever                         # e.g. rag.DenseRetriever
     llm: Callable[[list[dict]], Awaitable[LLMResult]]
-    mcp: Any                                     # mcp_client.MCPClient
+    web_search: Callable[..., Awaitable[list[dict]]]  # web_tools.web_search
+    web_fetch: Callable[[str], Awaitable[dict]]  # web_tools.web_fetch; /research only
     document_state_store: Any                    # document_state.DocumentStateStore
     memory_collection: str                       # Qdrant collection for conversation vectors
     memory_k: int                                # how many memory hits to fetch
@@ -114,9 +115,8 @@ async def retrieve(
     web_search_error: str | None = None
     if web_search:
         try:
-            web_response = await deps.mcp.call("web_search", {"query": message, "limit": 5})
-            web_results = web_response.get("results", [])
-        except MCPError as exc:
+            web_results = await deps.web_search(message, limit=5)
+        except WebToolError as exc:
             # Degrade, don't fail the whole turn — the LLM can still answer
             # from RAG/memory/its own knowledge, just without live results.
             web_search_error = str(exc)

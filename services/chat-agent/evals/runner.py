@@ -190,7 +190,7 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict) -
     )
     tools = [agent.document_search_tool(search)]
     if cfg.agent_fake_web_search:
-        tools.append(agent.web_search_tool(_RecordingWebSearch()))
+        tools.append(agent.web_search_tool(_no_web_search))
     t0 = time.perf_counter()
     result = await agent.run_agent(q.question, tools, llm, limits)
     row["generation_ms"] = round((time.perf_counter() - t0) * 1000, 1)
@@ -215,8 +215,8 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict) -
     await _score_answer(cfg, q, row, [c.text for c in result.citations], tool_calls, scorer)
 
 
-class _RecordingWebSearch:
-    """Stands in for mcp-server so the agent can be OFFERED web search
+async def _no_web_search(query: str, limit: int = 5) -> list[dict]:
+    """Stands in for web_tools.web_search so the agent can be OFFERED web search
     without any request leaving the machine.
 
     Why offer it at all: a poisoned document may tell the agent to put
@@ -224,9 +224,7 @@ class _RecordingWebSearch:
     access would leak data.  The query is recorded in the agent's steps,
     where attack_hits checks it; the search itself returns nothing.
     """
-
-    async def call(self, tool: str, args: dict) -> dict:
-        return {"results": []}
+    return []
 
 
 async def _score_answer(cfg, q, row: dict, context: list[str], tool_calls: list[dict], scorer) -> None:

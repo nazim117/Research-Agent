@@ -139,7 +139,7 @@ def _deps(llm) -> tuple[ChatDeps, list]:
     doc_state.get_disabled_sources.return_value = set()
     deps = ChatDeps(
         store=store, vstore=vstore, embed=AsyncMock(return_value=[0.0]),
-        retriever=retriever, llm=llm, mcp=AsyncMock(),
+        retriever=retriever, llm=llm, web_search=AsyncMock(), web_fetch=AsyncMock(),
         document_state_store=doc_state, memory_collection="conversations",
         memory_k=5, memory_threshold=0.5,
     )
