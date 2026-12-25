@@ -1,0 +1,12 @@
+# /research as the app runs it: the agent of broad_agent.toml, which may also
+# split a question between researchers.  Compare with broad_agent.toml (never
+# splits) and broad_deep.toml (always splits).
+dataset = "../datasets/meadow-broad/dataset.toml"
+mode = "agent"
+chunk_size = 500
+chunk_overlap = 50
+top_k = 3
+agent_max_steps = 12
+agent_max_tokens = 120000
+agent_split = true
+deep_max_questions = 8

@@ -1,8 +1,16 @@
-# Deep research: plan, research in parallel, check for gaps, write a report.
+# Several researchers at the same time, each on one part of a question.
 #
 # /research (agent.py) is one agent working through one question, one step at
-# a time.  That suits a quick question.  A broad one needs more ground covered
-# than fits in one conversation, so this module splits it up:
+# a time.  That suits most questions.  A broad one needs more ground covered
+# than fits in one conversation.  Two ways to split it up live here:
+#
+#   research_parts_tool  what the app uses.  /research offers it to its agent,
+#                        which decides whether a question is worth splitting,
+#                        and writes the answer itself.
+#   run_deep_research    /research/deep, a fixed pipeline that always splits.
+#                        Kept to compare the first one with in the evals.
+#
+# The pipeline:
 #
 #   question ─► plan ─► researcher 1 ─┐
 #      ▲         │      researcher 2 ─┼─► findings ─► gap check ─► report
@@ -43,7 +51,17 @@ from itertools import zip_longest
 from fastapi import HTTPException
 
 import agent
-from agent import AgentLimits, AgentStep, Citation, Source, Tool, ToolError
+from agent import (
+    AgentLimits,
+    AgentStep,
+    Citation,
+    Delegated,
+    OnEvent,
+    Part,
+    Source,
+    Tool,
+    ToolError,
+)
 from llm import LLMResult, TokenUsage
 
 logger = logging.getLogger("uvicorn.error")
@@ -483,10 +501,11 @@ async def _ask_for_questions(
 
 async def _research(
     ask: Ask, round_: int, question: str, tools: list[Tool], budget: _Budget, limits: AgentLimits,
+    on_event: OnEvent | None = None,
 ) -> Finding:
     finding = Finding(ask.question, ask.why, round_)
     try:
-        run = await agent.run_agent(_researcher_question(ask, question), tools, budget.call, limits)
+        run = await agent.run_agent(_researcher_question(ask, question), tools, budget.call, limits, on_event)
     except Exception as exc:
         # run_agent handles tool and provider failures itself.  Whatever else
         # goes wrong with one researcher must not throw away what the others
@@ -499,6 +518,104 @@ async def _research(
         last = next((s.error for s in reversed(run.steps) if s.error), None)
         finding.error = f"stopped early ({run.stop_reason})" + (f": {last}" if last else "")
     return finding
+
+
+def research_parts_tool(
+    question: str, tools: list[Tool], budget: _Budget, limits: DeepLimits, on_event: OnEvent | None = None,
+) -> Tool:
+    """Lets the /research agent hand parts of its question to researchers.
+
+    tools: what the researchers may use.  They can't split their part again,
+    so a run is never more than two levels deep.
+    budget: shared with the agent itself (its LLM calls go through budget.call
+    too), so that what each researcher gets is a share of what is really left.
+
+    on_event gets {"type": "parts", "questions": [...]} when they start, every
+    event of a researcher's own loop with its "part" (0 = the first) added,
+    and {"type": "part_done", "part": i, "error": ...}.
+    """
+    uses = 0
+
+    async def emit(event: dict) -> None:
+        if on_event is not None:
+            await on_event(event)
+
+    async def run(args: dict) -> Delegated:
+        nonlocal uses
+        asked = args.get("questions")
+        questions = list(dict.fromkeys(
+            q.strip() for q in (asked if isinstance(asked, list) else []) if isinstance(q, str) and q.strip()
+        ))
+        if len(questions) < 2:
+            raise ToolError(
+                'needs at least two questions, e.g. {"questions": ["...", "..."]}.  '
+                "Look a single one up yourself"
+            )
+        if uses >= limits.max_rounds:
+            raise ToolError("it can't be used again in this run.  Look up what is still missing yourself, or answer")
+        n, each = budget.share(min(len(questions), limits.max_questions))
+        if n == 0:
+            raise ToolError("there is not enough budget left for it.  Look things up yourself, or answer")
+        uses += 1
+        before = budget.used
+
+        async def research(i: int) -> Finding:
+            async def tagged(event: dict) -> None:
+                await emit({**event, "part": i})
+
+            finding = await _research(Ask(questions[i]), uses, question, tools, budget, each, tagged)
+            await emit({"type": "part_done", "part": i, "error": finding.error})
+            return finding
+
+        await emit({"type": "parts", "questions": questions[:n]})
+        findings = await asyncio.gather(*(research(i) for i in range(n)))
+        parts = [Part(f.question, f.answer, f.error, f.steps) for f in findings]
+
+        def write(number: Callable[[Citation], int]) -> str:
+            for f, part in zip(findings, parts, strict=True):
+                by_ref = {c.ref: c for c in f.citations}
+                part.answer = _renumber(f.answer, lambda r, by_ref=by_ref: number(by_ref[r]) if r in by_ref else None)
+            text = "What the researchers found.  Their numbers are sources you can cite.\n\n" + "\n\n".join(
+                f"### {p.question}\n{p.answer or f'(not answered: {p.error})'}" for p in parts
+            )
+            if left_out := questions[n:]:
+                text += "\n\nNot researched, because the limit was reached:\n" + "\n".join(f"- {q}" for q in left_out)
+            return text
+
+        # The agent itself waits while they work, so all of this was theirs.
+        after = budget.used
+        return Delegated(write, parts, TokenUsage(
+            after.prompt_tokens - before.prompt_tokens,
+            after.completion_tokens - before.completion_tokens,
+            after.total_tokens - before.total_tokens,
+        ))
+
+    return Tool(
+        name="research_parts",
+        description=(
+            'research_parts {"questions": ["...", "..."]}: have researchers look into '
+            f"several questions at the same time, one each, at most {limits.max_questions}.  Each "
+            f"has about {limits.agent.max_steps} steps of its own, and you get their answers with sources.  "
+            "This costs far more than looking things up yourself.  Use it when the question "
+            "is about four or more separate things that each need several searches, or when "
+            "your first results show that there is more to look up than your own steps allow.  "
+            "Decide early: use it before you research the parts yourself.  Each question must "
+            "make sense on its own, so name the thing it is about, and together they must "
+            "cover what you still need.  Then check the answers for gaps, and answer."
+        ),
+        run=run,
+    )
+
+
+def research_tools(
+    question: str, tools: list[Tool], llm: agent.LLM, limits: DeepLimits, on_event: OnEvent | None = None,
+) -> tuple[list[Tool], agent.LLM]:
+    """The tools and the llm for a /research agent that may split its question
+    up.  With max_questions or max_rounds too low for that, it can't."""
+    if limits.max_questions < 2 or limits.max_rounds < 1:
+        return tools, llm
+    budget = _Budget(llm, limits)
+    return [*tools, research_parts_tool(question, tools, budget, limits, on_event)], budget.call
 
 
 async def _write_report(

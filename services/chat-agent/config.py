@@ -65,7 +65,8 @@ class Settings(BaseSettings):
     # /research agent limits (see agent.py).  research_max_steps caps the LLM
     # calls per question; research_max_tokens is a token budget across all of
     # them (0 = off); research_max_cost_usd is a dollar budget, applied only
-    # when the prices above are set (0 = off).
+    # when the prices above are set (0 = off).  When the agent splits a question
+    # between researchers, the DEEP_RESEARCH_* limits below apply to the run.
     research_max_steps: int = 12
     research_max_tokens: int = 120_000
     research_max_cost_usd: float = 0.0
@@ -73,14 +74,15 @@ class Settings(BaseSettings):
     # characters (12,000 is about 3,000 tokens).  It can ask for the next part.
     research_page_chars: int = 12_000
 
-    # /research/deep (see deep_research.py).  The budgets cover a whole run and
-    # are the most a request may ask for; 0 = off.  Each researcher in a run
-    # has one part of the question, so it gets fewer steps than /research.
+    # Splitting a question between researchers (see deep_research.py): the
+    # /research agent does it when it decides to, /research/deep always.  The
+    # token budget covers the whole run; 0 = off.  Each researcher has one part
+    # of the question, so it gets fewer steps than the /research agent.
     deep_research_max_steps: int = 6
     deep_research_max_tokens: int = 300_000
-    deep_research_max_cost_usd: float = 0.0
-    deep_research_max_rounds: int = 2       # 1 = no follow-up research
-    deep_research_max_questions: int = 4    # researchers per round
+    deep_research_max_cost_usd: float = 0.0  # /research/deep only
+    deep_research_max_rounds: int = 2       # times a run may split; 1 = no follow-up
+    deep_research_max_questions: int = 8    # researchers per round; 1 = /research never splits
     # LLM calls at the same time.  Ollama always gets one: it queues the rest,
     # and the time spent in its queue counts towards LLM_TIMEOUT_S.
     deep_research_parallel: int = 3

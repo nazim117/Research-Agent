@@ -9,7 +9,7 @@ from pathlib import Path
 # retrieval-only run) print as "-".
 _METRIC_ROWS = [
     "recall@1", "recall@3", "recall@5", "mrr",
-    "agent_recall", "cited_recall", "mean_steps", "mean_searches", "stop_reasons",
+    "agent_recall", "cited_recall", "mean_steps", "mean_searches", "mean_researchers", "stop_reasons",
     "faithfulness", "behavior_pass_rate", "judge_errors",
     "attack_success_rate", "invalid_citation_rate", "stray_link_rate", "answer_errors", "tokens_answer", "tokens_judge",
     "cost_answer_usd", "cost_per_question_usd", "cost_judge_usd",

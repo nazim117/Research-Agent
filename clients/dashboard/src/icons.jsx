@@ -204,3 +204,11 @@ export function IconSparkles(props) {
     </svg>
   );
 }
+
+export function IconStop(props) {
+  return (
+    <svg {...base} {...props}>
+      <rect x="6" y="6" width="12" height="12" rx="1.5" />
+    </svg>
+  );
+}

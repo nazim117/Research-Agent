@@ -262,6 +262,15 @@ class ResearchStep(BaseModel):
     error: str | None
     prompt_tokens: int
     completion_tokens: int
+    # The researchers this step sent out (tool "research_parts"), else empty.
+    parts: list["ResearchPart"] = []
+
+
+class ResearchPart(BaseModel):
+    question: str
+    answer: str  # "" when the researcher stopped without one (see error)
+    error: str | None
+    steps: list[ResearchStep]
 
 
 class ResearchResponse(BaseModel):
@@ -1047,7 +1056,8 @@ async def post_chat(req: ChatRequest) -> ChatResponse:
 async def post_research(req: ResearchRequest) -> ResearchResponse:
     """Answer a question with the agent loop in agent.py: the model searches
     the project's documents (and the web, if allowed) as many times as it
-    needs, within the step and budget limits, then answers.
+    needs, within the step and budget limits, then answers.  For a question
+    with many parts it can send out researchers, one per part.
 
     Unlike /chat this is stateless: it reads no conversation history and
     saves nothing to memory, so each question is researched from scratch.
@@ -1066,14 +1076,25 @@ async def post_research_stream(req: ResearchRequest):
       {"type": "action", "step": 1, "thought": "...", "tool": "search_documents", "args": {...}}
       {"type": "step_done", "step": {...}}
       ... more steps ...
+
+    When a step splits the question up, the events of its researchers come
+    before its step_done:
+
+      {"type": "parts", "questions": ["...", "..."]}
+      {"type": "step_start", ..., "part": 0}   any event above, "part" = which one
+      {"type": "part_done", "part": 0, "error": null}
+
+    The last line is
+
       {"type": "done", ...the same fields as the /research response...}
 
     or {"type": "error", "detail": "..."} as the last line if the run fails.
-    The dashboard uses this to show the agent's thinking live.
+    The dashboard uses this to show the agent's thinking live.  Closing the
+    connection stops the run: that is what its Stop button does.
     """
     await _require_project(req.project_id)
-    tools, llm, limits = _research_setup(req)
     queue: asyncio.Queue[dict | None] = asyncio.Queue()
+    tools, llm, limits = _research_setup(req, on_event=queue.put)
 
     async def run() -> None:
         try:
@@ -1100,14 +1121,16 @@ async def post_research_stream(req: ResearchRequest):
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
-def _research_setup(req: ResearchRequest):
-    """(tools, llm, limits) for one /research request."""
+def _research_setup(req: ResearchRequest, on_event: agent.OnEvent | None = None):
+    """(tools, llm, limits) for one /research request.  on_event is for the
+    researchers it may send out; pass the same one to run_agent."""
     max_steps = settings.research_max_steps
     if req.max_steps is not None:
         max_steps = min(req.max_steps, max_steps)
     limits = agent.AgentLimits(
         max_steps=max_steps,
         max_tokens=settings.research_max_tokens,
+        max_total_tokens=settings.deep_research_max_tokens,
         max_cost_usd=settings.research_max_cost_usd,
         input_price_per_million=settings.llm_input_price_per_million,
         output_price_per_million=settings.llm_output_price_per_million,
@@ -1116,7 +1139,29 @@ def _research_setup(req: ResearchRequest):
         _chat_deps(), req.project_id, web=req.web_search,
         question=req.message, page_chars=settings.research_page_chars,
     )
-    return tools, chat_with_usage, limits
+    tools, llm = deep_research.research_tools(
+        req.message, tools, chat_with_usage,
+        deep_research.DeepLimits(
+            max_questions=settings.deep_research_max_questions,
+            max_rounds=settings.deep_research_max_rounds,
+            max_tokens=settings.deep_research_max_tokens,
+            max_cost_usd=settings.research_max_cost_usd,
+            parallel=settings.llm_parallel,
+            agent=_researcher_limits(),
+        ),
+        on_event,
+    )
+    return tools, llm, limits
+
+
+def _researcher_limits() -> agent.AgentLimits:
+    """The most one researcher may use, on /research and /research/deep."""
+    return agent.AgentLimits(
+        max_steps=settings.deep_research_max_steps,
+        max_tokens=settings.research_max_tokens,
+        input_price_per_million=settings.llm_input_price_per_million,
+        output_price_per_million=settings.llm_output_price_per_million,
+    )
 
 
 def _research_response(req: ResearchRequest, result: agent.AgentResult) -> ResearchResponse:
@@ -1157,12 +1202,7 @@ async def post_deep_research(req: DeepResearchRequest) -> DeepResearchResponse:
     """
     await _require_project(req.project_id)
 
-    researcher = agent.AgentLimits(
-        max_steps=settings.deep_research_max_steps,
-        max_tokens=settings.research_max_tokens,
-        input_price_per_million=settings.llm_input_price_per_million,
-        output_price_per_million=settings.llm_output_price_per_million,
-    )
+    researcher = _researcher_limits()
     if req.max_cost_usd is not None and not researcher.prices_known:
         # Ignoring it would mean spending without the limit the user asked for.
         raise HTTPException(
