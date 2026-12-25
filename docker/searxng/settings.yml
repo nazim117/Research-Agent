@@ -17,3 +17,15 @@ search:
   formats:
     - html
     - json
+
+# Out of the box only DuckDuckGo and Google CSE answer general web searches,
+# and both block an address that sends many.  Research sends several at once,
+# so spread them over more engines.  These can block us too: if they do, wait
+# or pick Exa or Brave in Settings > Web search.
+engines:
+  - name: bing
+    disabled: false
+  - name: brave
+    disabled: false
+  - name: qwant
+    disabled: false

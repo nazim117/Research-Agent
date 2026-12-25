@@ -113,6 +113,10 @@ def document_search_tool(search: Callable[[str], Awaitable[list]]) -> Tool:
     )
 
 
+# Failed searches in a row after which web_search stops asking the engine.
+_MAX_SEARCH_FAILURES = 2
+
+
 def web_search_tool(
     search: Callable[..., Awaitable[list[dict]]],
     limit: int = 5,
@@ -120,12 +124,29 @@ def web_search_tool(
 ) -> Tool:
     """Web search.  search(query, limit=...) is web_tools.web_search or a
     stand-in.  Every URL found is added to `allowed`, so that read_page may
-    open it."""
+    open it.
+
+    An engine that blocks us keeps doing so for minutes to hours, and more
+    requests make that longer.  So after a few failures in a row the tool
+    gives up for the rest of the run.  Deep research shares one tool between
+    its researchers, so there they all stop.
+    """
+    failures = 0
+
     async def run(args: dict) -> list[Source]:
+        nonlocal failures
+        query = _query_arg(args)
+        if failures >= _MAX_SEARCH_FAILURES:
+            raise ToolError(
+                "web search is not working, so don't use it again.  Read pages you "
+                "already have the URL of, or answer with what you have"
+            )
         try:
-            results = await search(_query_arg(args), limit=limit)
+            results = await search(query, limit=limit)
         except WebToolError as exc:
+            failures += 1
             raise ToolError(f"web search failed: {exc}") from exc
+        failures = 0
         if allowed is not None:
             for r in results:
                 allowed.add(r.get("url", ""))

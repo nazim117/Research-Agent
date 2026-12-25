@@ -66,6 +66,13 @@ _HIDDEN = [
 ]
 
 
+# <relative-time datetime="2026-12-22T10:00:00Z"> is how GitHub writes dates.
+# The browser fills in the text, so trafilatura sees an empty tag.
+_RELATIVE_TIME = re.compile(
+    r"<relative-time\b[^>]*?\bdatetime=[\"'](\d{4}-\d{2}-\d{2})[^>]*>.*?</relative-time>", re.IGNORECASE | re.DOTALL,
+)
+
+
 def page_text(body: str, content_type: str) -> str:
     """The readable text of a fetched page, or "" if there is none.
 
@@ -76,6 +83,7 @@ def page_text(body: str, content_type: str) -> str:
         return body.strip()
     import trafilatura  # heavy import, only needed here
 
+    body = _RELATIVE_TIME.sub(r"<p>\1</p>", body)
     text = trafilatura.extract(body, include_comments=False, prune_xpath=_HIDDEN)
     return (text or "").strip()
 

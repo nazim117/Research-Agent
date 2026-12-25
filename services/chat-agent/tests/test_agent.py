@@ -435,3 +435,31 @@ async def test_research_stream_reports_failures_in_band():
 
     events = [json.loads(line) for line in resp.text.splitlines()]
     assert events[-1] == {"type": "error", "detail": "qdrant is down"}
+
+
+async def test_a_blocked_search_engine_is_not_asked_again():
+    calls = []
+    works = False
+
+    async def engine(query, limit):
+        calls.append(query)
+        if not works:
+            raise WebToolError("blocked")
+        return []
+
+    tool = agent.web_search_tool(engine)
+    for q in ("a", "b"):
+        with pytest.raises(ToolError, match="blocked"):
+            await tool.run({"query": q})
+    with pytest.raises(ToolError, match="not working"):
+        await tool.run({"query": "c"})
+    assert calls == ["a", "b"]
+
+    # One failure and then an answer is a hiccup, not a block.
+    tool, works = agent.web_search_tool(engine), False
+    for works in (False, True, False, True):
+        try:
+            await tool.run({"query": "d"})
+        except ToolError as exc:
+            assert "blocked" in str(exc)
+    assert len(calls) == 6

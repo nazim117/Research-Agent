@@ -94,6 +94,17 @@ def test_page_text_keeps_the_article_and_drops_the_rest():
         assert unwanted not in text
 
 
+def test_page_text_keeps_github_release_dates():
+    html = (
+        "<html><body><main><section><h2>v2.1.0</h2>"
+        '<div><relative-time datetime="2026-12-22T10:00:00Z" prefix="">Dec 22</relative-time></div>'
+        "<ul><li>Fix a crash that could happen under heavy load during optimization</li>"
+        "<li>Fix a leak that could happen under heavy load during optimization</li></ul>"
+        "</section></main></body></html>"
+    )
+    assert "2026-12-22" in page_text(html, "text/html")
+
+
 def test_page_text_keeps_plain_text_as_is():
     assert page_text("# Title\n\na < b\n", "text/markdown") == "# Title\n\na < b"
 
