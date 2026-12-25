@@ -46,6 +46,10 @@ class NotConnected(ConnectionFailed):
     """The user has to connect (again)."""
 
 
+class SignInDeclined(ConnectionFailed):
+    """The user, or the service, said no."""
+
+
 @dataclass
 class ConnectionStatus:
     state: str                      # not_connected | connected | expired
@@ -98,10 +102,9 @@ class Connection:
             await self._app.finish_authorization(callback_url, user_id=_USER, session_id=session_id)
         except OAuthError as exc:
             logger.warning("%s: signing in failed (%s): %s", self.name, exc.reason, exc)
-            raise ConnectionFailed(
-                "You did not give access." if exc.reason == "access_denied"
-                else "Signing in did not work.  Start again from Settings."
-            ) from exc
+            if exc.reason == "access_denied":
+                raise SignInDeclined("access was not given") from exc
+            raise ConnectionFailed("signing in did not work") from exc
 
     async def disconnect(self) -> None:
         """Forget the tokens, and tell the service to end them if it can."""

@@ -61,7 +61,13 @@ import rag
 import standup
 import web_tools
 from config import settings
-from connections import Connection, ConnectionFailed, ProjectConnections, token_store
+from connections import (
+    Connection,
+    ConnectionFailed,
+    ProjectConnections,
+    SignInDeclined,
+    token_store,
+)
 from document_state import DocumentStateStore
 from embeddings import embed
 from embeddings import get_model_info as get_embeddings_model_info
@@ -652,13 +658,15 @@ async def post_notion_connect(response: Response) -> ConnectStartOut:
 @app.get("/connections/notion/{issuer_hash}/callback", response_class=HTMLResponse)
 async def get_notion_callback(issuer_hash: str, request: Request) -> HTMLResponse:
     """Where Notion sends the browser back to.  The SDK checks the URL."""
+    title, status = "Notion is not connected", 400
     try:
         await notion_connection.finish(str(request.url), request.cookies.get(_SIGN_IN_COOKIE) or "none")
-        title, text, status = "Notion is connected", (
-            "You can close this tab.  Turn Notion on in the Sources panel of each project that may use it."
-        ), 200
-    except ConnectionFailed as exc:
-        title, text, status = "Notion is not connected", str(exc), 400
+        title, status = "Notion is connected", 200
+        text = "You can close this tab.  Turn Notion on in the Sources panel of each project that may use it."
+    except SignInDeclined:
+        text = "Access was not given.  You can start again from Settings > Notion."
+    except ConnectionFailed:
+        text = "Signing in did not work.  Start again from Settings > Notion."
     page = HTMLResponse(
         f"<!doctype html><meta charset=utf-8><title>{title}</title>"
         "<body style='font-family:system-ui;max-width:32rem;margin:15vh auto;padding:0 1rem;"

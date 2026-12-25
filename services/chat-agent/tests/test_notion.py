@@ -227,8 +227,16 @@ def test_connect_from_the_dashboard(client):
 
     client.patch("/projects/p1/connections/notion", json={"enabled": True})
     assert client.get("/projects/p1/connections/notion").json() == {"enabled": True, "state": "connected"}
-    assert client.delete("/connections/notion").status_code == 200
+    disconnected = client.delete("/connections/notion")
+    assert disconnected.status_code == 200
     assert client.get("/projects/p1/connections/notion").json() == {"enabled": False, "state": "not_connected"}
+
+
+def test_saying_no_in_notion(client):
+    url = client.post("/connections/notion/connect").json()["url"]
+    q = httpx.URL(url).params
+    page = client.get(f"{q['redirect_uri']}?error=access_denied&state={q['state']}")
+    assert page.status_code == 400 and "Access was not given" in page.text
 
 
 def test_a_callback_does_not_show_text_from_the_url(client):
