@@ -28,7 +28,7 @@ import asyncio
 import json
 import logging
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 
 from fastapi import (
@@ -247,8 +247,9 @@ class Citation(BaseModel):
 class ResearchRequest(BaseModel):
     project_id: str
     message: str
-    # The conversation to save the question and the answer in.  Leave it out to
-    # save nothing.
+    # The conversation this question is part of: its last messages tell what a
+    # follow-up refers to, and the turn is saved to it.  Leave it out for a
+    # question on its own, which is not saved.
     session_id: str | None = None
     # Offer the agent the web tools: web_search and read_page.  The user decides
     # whether the web is allowed; the agent decides whether to use it.
@@ -1125,13 +1126,11 @@ async def post_research(req: ResearchRequest) -> ResearchResponse:
     needs, within the step and budget limits, then answers.  For a question
     with many parts it can send out researchers, one per part.
 
-    Unlike /chat it reads no conversation history, so each question is
-    researched from scratch.  With a session_id, the turn is saved to it.
+    With a session_id it knows the last messages of that conversation, and the
+    turn is saved to it.  Without one, it reads and saves nothing.
     """
     await _require_project(req.project_id)
-    result = await agent.run_agent(req.message, *_research_setup(req))
-    await _save_research(req, result)
-    return _research_response(req, result)
+    return _research_response(req, await _run_research(req))
 
 
 @app.post("/research/stream")
@@ -1162,15 +1161,23 @@ async def post_research_stream(req: ResearchRequest):
     await _require_project(req.project_id)
 
     async def run(on_event: agent.OnEvent) -> dict:
-        tools, llm, limits = _research_setup(req, on_event)
-        result = await agent.run_agent(req.message, tools, llm, limits, on_event)
-        await _save_research(req, result)
-        return _research_response(req, result).model_dump()
+        return _research_response(req, await _run_research(req, on_event)).model_dump()
 
     return _event_stream(run)
 
 
-def _research_setup(req: ResearchRequest, on_event: agent.OnEvent | None = None):
+async def _run_research(req: ResearchRequest, on_event: agent.OnEvent | None = None) -> agent.AgentResult:
+    earlier = await store.history(req.project_id, req.session_id, limit=6) if req.session_id else []
+    tools, llm, limits = _research_setup(req, on_event, earlier)
+    start = agent.after_conversation(req.message, tools, limits.max_steps, earlier)
+    result = await agent.run_agent(req.message, tools, llm, limits, on_event, start)
+    await _save_research(req, result)
+    return result
+
+
+def _research_setup(
+    req: ResearchRequest, on_event: agent.OnEvent | None = None, earlier: Sequence[dict] = (),
+):
     """(tools, llm, limits) for one /research request.  on_event is for the
     researchers it may send out; pass the same one to run_agent."""
     max_steps = settings.research_max_steps
@@ -1184,9 +1191,12 @@ def _research_setup(req: ResearchRequest, on_event: agent.OnEvent | None = None)
         input_price_per_million=settings.llm_input_price_per_million,
         output_price_per_million=settings.llm_output_price_per_million,
     )
+    # What the user typed decides which URLs may be opened.  Never the earlier
+    # answers: a model wrote those.
+    typed = [m["content"] for m in earlier if m["role"] == "user"] + [req.message]
     tools = chat_pipeline.production_tools(
         _chat_deps(), req.project_id, web=req.web_search,
-        question=req.message, page_chars=settings.research_page_chars,
+        question="\n".join(typed), page_chars=settings.research_page_chars,
     )
     tools, llm = deep_research.research_tools(
         req.message, tools, chat_with_usage,

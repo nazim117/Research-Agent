@@ -187,7 +187,8 @@ still shows what the model read after its document is re-ingested or deleted.
 `ConversationStore.history()` leaves citations out because its rows go
 straight to the LLM; the UI's route uses `history_with_citations()`. In the
 dashboard, `remarkCitations.js` turns `[N]` into buttons and `Citations.jsx`
-renders them and the passage dialog.
+renders them and the passage dialog. Answers are GFM markdown, for tables;
+`remarkTableEnd.js` keeps text right below a table out of it.
 
 ### The agent: `POST /research` (`agent.py`)
 
@@ -211,9 +212,11 @@ told to answer), `RESEARCH_MAX_TOKENS` (token budget across calls) and
 `RESEARCH_MAX_COST_USD` (only with `LLM_INPUT/OUTPUT_PRICE_PER_MILLION` set).
 Budgets are checked after each call, and the final step is forced early when
 one more call of the same size would cross the budget. A run that is already
-over still gets that final step, so it always ends in an answer. `/research`
-reads no history; with a `session_id` it saves the turn with `chat_pipeline.save`
-(the dashboard sends one), without it nothing is saved. Tools are passed into
+over still gets that final step, so it always ends in an answer. With a
+`session_id` (the dashboard sends one), `/research` gets the last 6 messages, cut
+short, to understand a follow-up (`agent.after_conversation`; they are not a
+source), and saves the turn with `chat_pipeline.save`. Without it, it reads and
+saves nothing. Tools are passed into
 `run_agent`, so the eval harness runs the same loop on its own throwaway
 project (`mode = "agent"` in an eval config). `POST /research/stream` runs
 the same loop with `run_agent`'s `on_event` hook and streams `step_start` /

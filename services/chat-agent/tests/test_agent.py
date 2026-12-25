@@ -537,6 +537,7 @@ async def test_research_saves_the_turn_to_its_conversation(path, body, reply, em
         patch("main.document_state_store.get_disabled_sources", new_callable=AsyncMock, return_value=set()),
         patch("main.chat_with_usage", side_effect=scripted(tool_call("launch"), answer(reply))),
     ):
+        store.history.return_value = []
         async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://test") as client:
             resp = await client.post(path, json={"project_id": "p1", "message": QUESTION, **body})
 
@@ -546,3 +547,43 @@ async def test_research_saves_the_turn_to_its_conversation(path, body, reply, em
     if saved:
         assert calls[1].args[3] == reply and calls[1].kwargs["citations"][0]["text"] == "In March."
     assert vstore.upsert.await_count == (0 if embed_fails else len(saved))
+
+
+async def test_research_knows_the_conversation_a_follow_up_belongs_to():
+    from httpx import ASGITransport, AsyncClient
+
+    import main
+
+    fetched = []
+
+    async def fetch(url):
+        fetched.append(url)
+        return {"status": 200, "content_type": "text/plain", "body": "Apache 2.0"}
+
+    def read(url):
+        return {"tool": "read_page", "args": {"url": url}}
+
+    llm = scripted(read("https://typed.test/a"), read("https://model.test/b"), answer("Apache 2.0 [1]."))
+    with (
+        patch("main._require_project", new_callable=AsyncMock),
+        patch("main.embed", new_callable=AsyncMock, return_value=[0.0]),
+        patch("main.store", new_callable=AsyncMock) as store,
+        patch("main.vstore", new_callable=AsyncMock),
+        patch("main.web_tools.web_fetch", side_effect=fetch),
+        patch("main.chat_with_usage", side_effect=llm),
+    ):
+        store.history.return_value = [
+            {"role": "user", "content": "What is Qdrant? See https://typed.test/a"},
+            {"role": "assistant", "content": "A database, see https://model.test/b. " + "x" * 5000},
+        ]
+        async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://test") as client:
+            resp = await client.post("/research", json={
+                "project_id": "p1", "session_id": "s1", "message": "and its licence?", "web_search": True})
+
+    system, earlier, question = llm.calls[0]
+    assert system["role"] == "system" and question == {"role": "user", "content": "and its licence?"}
+    assert "User: What is Qdrant?" in earlier["content"] and "You: A database" in earlier["content"]
+    assert len(earlier["content"]) < 2500, "a long answer is cut, because it is sent with every step"
+    store.history.assert_awaited_once_with("p1", "s1", limit=6)
+    assert fetched == ["https://typed.test/a"], "a URL that only an earlier answer has can't be opened"
+    assert "not allowed" in resp.json()["steps"][1]["error"]
