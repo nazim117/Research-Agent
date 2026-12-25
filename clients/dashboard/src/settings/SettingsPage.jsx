@@ -5,6 +5,7 @@ import SettingsRail from './SettingsRail.jsx';
 import GeneralTab from './tabs/GeneralTab.jsx';
 import LlmModelsTab from './tabs/LlmModelsTab.jsx';
 import EmbeddingsTab from './tabs/EmbeddingsTab.jsx';
+import WebSearchTab from './tabs/WebSearchTab.jsx';
 import AdvancedTab from './tabs/AdvancedTab.jsx';
 import MarketplaceTab from './tabs/MarketplaceTab.jsx';
 import '../wizard/wizard.css';
@@ -14,6 +15,7 @@ const TAB_TITLES = {
   general: 'General',
   'llm-models': 'LLM Models',
   embeddings: 'Embeddings',
+  'web-search': 'Web search',
   advanced: 'Advanced',
   marketplace: 'Marketplace',
 };
@@ -73,6 +75,7 @@ export default function SettingsPage({ onClose, projects, activeId, onSelectProj
             )}
             {activeTab === 'llm-models' && <LlmModelsTab />}
             {activeTab === 'embeddings' && <EmbeddingsTab />}
+            {activeTab === 'web-search' && <WebSearchTab />}
             {activeTab === 'advanced' && <AdvancedTab onDirtyChange={setHasUnsavedChanges} setToast={setToast} />}
             {activeTab === 'marketplace' && <MarketplaceTab />}
           </div>

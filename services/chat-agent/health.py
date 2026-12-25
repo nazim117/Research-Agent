@@ -13,7 +13,7 @@ import subprocess
 
 import httpx
 
-from web_tools import search_backend
+from web_tools import WebToolError, search_engine, search_engine_label
 
 _PROBE_TIMEOUT = 3.0
 
@@ -53,28 +53,21 @@ async def _check_embeddings(base_url: str) -> dict:
 async def _check_web_search(settings) -> dict:
     # Optional: only matters if the user turns on the chat's web-search
     # toggle. Only SearXNG is probed: it is ours to keep running, and a call
-    # to Brave or DuckDuckGo would cost quota on every health check.
-    backend = search_backend()
-    if backend == "searxng":
-        url = settings.searxng_base_url
-        try:
-            async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT) as client:
-                r = await client.get(f"{url.rstrip('/')}/")
-                r.raise_for_status()
-            return {"status": "ok", "detail": "SearXNG reachable", "required": False}
-        except Exception as exc:
-            return {
-                "status": "error",
-                "detail": f"SearXNG unreachable at {url}: {exc}",
-                "required": False,
-            }
-    if backend == "brave":
-        return {"status": "ok", "detail": "using brave", "required": False}
-    return {
-        "status": "ok",
-        "detail": f"using {backend} (SEARXNG_BASE_URL and BRAVE_SEARCH_API_KEY not set)",
-        "required": False,
-    }
+    # to a paid engine would cost quota on every health check.
+    try:
+        engine = search_engine()
+    except WebToolError as exc:
+        return {"status": "error", "detail": str(exc), "required": False}
+    if engine != "searxng":
+        return {"status": "ok", "detail": f"using {search_engine_label()}", "required": False}
+    url = settings.searxng_base_url
+    try:
+        async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT) as client:
+            r = await client.get(f"{url.rstrip('/')}/")
+            r.raise_for_status()
+        return {"status": "ok", "detail": "SearXNG reachable", "required": False}
+    except Exception as exc:
+        return {"status": "error", "detail": f"SearXNG unreachable at {url}: {exc}", "required": False}
 
 
 def _check_docker_sync() -> dict:

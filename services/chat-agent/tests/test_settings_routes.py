@@ -1,6 +1,6 @@
 """HTTP-level tests for the Settings/Wizard support routes added to main.py:
 GET /health/detailed, GET /models, POST /models/pull, GET /config,
-GET /config/env, PUT /config/env/{key}.
+GET /config/env, PUT /config/env/{key}, POST /config/web-search/test.
 
 Uses AsyncClient + ASGITransport against the real app, with singletons
 monkeypatched so no real network is used.
@@ -12,6 +12,8 @@ import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
+from web_tools import WebToolError
+
 
 @pytest.mark.asyncio
 async def test_health_detailed_relays_aggregate_result():
@@ -19,7 +21,7 @@ async def test_health_detailed_relays_aggregate_result():
         "ollama": {"status": "ok", "detail": "reachable", "required": True},
         "qdrant": {"status": "ok", "detail": "reachable", "required": True},
         "docker": {"status": "error", "detail": "not found", "required": False},
-        "web_search": {"status": "ok", "detail": "using brave", "required": False},
+        "web_search": {"status": "ok", "detail": "using Brave", "required": False},
     }
     with patch("main.check_detailed_health", new_callable=AsyncMock, return_value=fake_result):
         from main import app
@@ -178,3 +180,45 @@ async def test_put_config_env_rejects_disallowed_origin():
 
     assert resp.status_code == 403
     set_var.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key, live", [("EXA_API_KEY", True), ("OPENAI_API_KEY", False)])
+async def test_put_config_env_says_whether_a_restart_is_needed(key, live):
+    with patch("main.env_config.set_env_var"):
+        from main import app
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.put(f"/config/env/{key}", json={"value": "x"})
+
+    assert resp.json() == {"ok": True, "live": live}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search, ok, message", [
+    ({"return_value": [{"title": "T", "url": "u", "snippet": ""}]}, True, "First result: T"),
+    ({"return_value": []}, False, "found nothing"),
+    ({"side_effect": WebToolError("Exa: status 401: bad key")}, False, "Exa: status 401: bad key"),
+])
+async def test_web_search_test_reports_what_a_real_search_did(search, ok, message):
+    with (
+        patch("main.web_tools.web_search", new_callable=AsyncMock, **search),
+        patch("main.web_tools.search_engine_label", return_value="Exa"),
+    ):
+        from main import app
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post("/config/web-search/test")
+
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is ok
+    assert message in resp.json()["message"]
+
+
+@pytest.mark.asyncio
+async def test_web_search_test_rejects_disallowed_origin():
+    with patch("main.web_tools.web_search", new_callable=AsyncMock) as search:
+        from main import app
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post("/config/web-search/test", headers={"Origin": "http://evil.example"})
+
+    assert resp.status_code == 403
+    search.assert_not_called()

@@ -131,11 +131,14 @@ class Settings(BaseSettings):
     # Same idea for conversation memory hits.
     memory_score_threshold: float = 0.5
 
-    # Web search backend (see web_tools.py): SearXNG if its URL is set, else
-    # Brave if a key is set, else DuckDuckGo's HTML page as a last resort.
+    # Web search engine (see web_tools.py): "searxng" (bundled, no API key),
+    # "exa" or "brave".  Only this one is used; there is no fallback.
+    # Editable in the dashboard under Settings > Web search.
     # The bundled SearXNG is at http://localhost:8085 from the host and at
     # http://searxng:8080 from inside Docker Compose.
-    searxng_base_url: str = ""
+    search_provider: str = "searxng"
+    searxng_base_url: str = "http://localhost:8085"
+    exa_api_key: str = ""
     brave_search_api_key: str = ""
 
     # Check the repo-root .env first, then a local .env next to this file.
