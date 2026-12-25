@@ -664,9 +664,9 @@ async def get_notion_callback(issuer_hash: str, request: Request) -> HTMLRespons
         title, status = "Notion is connected", 200
         text = "You can close this tab.  Turn Notion on in the Sources panel of each project that may use it."
     except SignInDeclined:
-        text = "Access was not given.  You can start again from Settings > Notion."
+        text = "Access was not given.  You can start again from Settings > MCP."
     except ConnectionFailed:
-        text = "Signing in did not work.  Start again from Settings > Notion."
+        text = "Signing in did not work.  Start again from Settings > MCP."
     page = HTMLResponse(
         f"<!doctype html><meta charset=utf-8><title>{title}</title>"
         "<body style='font-family:system-ui;max-width:32rem;margin:15vh auto;padding:0 1rem;"

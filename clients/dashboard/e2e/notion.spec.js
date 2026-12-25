@@ -39,7 +39,8 @@ test('connect Notion, turn it on for the project, then disconnect', async ({ pag
   const toggle = page.getByLabel('Use Notion in this project');
   await expect(toggle).toBeDisabled();
   await source.getByRole('button', { name: 'Connect' }).click();
-  await expect(page.getByRole('status')).toContainText('Not connected');
+  await expect(page.getByTestId('settings-tab-mcp')).toHaveClass(/current/);
+  await expect(page.getByTestId('mcp-service-notion')).toContainText('Not connected');
 
   const opened = page.waitForEvent('popup');
   await page.getByRole('button', { name: 'Connect Notion' }).click();
