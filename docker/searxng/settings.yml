@@ -18,14 +18,6 @@ search:
     - html
     - json
 
-# Out of the box only DuckDuckGo and Google CSE answer general web searches,
-# and both block an address that sends many.  Research sends several at once,
-# so spread them over more engines.  These can block us too: if they do, wait
-# or pick Exa or Brave in Settings > Web search.
-engines:
-  - name: bing
-    disabled: false
-  - name: brave
-    disabled: false
-  - name: qwant
-    disabled: false
+# Bing stays disabled, as SearXNG ships it: when it takes us for a bot it
+# answers with unrelated pages instead of an error, so a block looks like
+# search results.  Seen 2026-12-25: every result for "Qdrant" was junk.
