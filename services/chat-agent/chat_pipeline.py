@@ -60,6 +60,9 @@ class ChatDeps:
     memory_collection: str                       # Qdrant collection for conversation vectors
     memory_k: int                                # how many memory hits to fetch
     memory_threshold: float | None               # min score for a memory hit
+    # The tools of the outside sources this project uses, such as Notion:
+    # connected_tools(project_id, what the user typed).
+    connected_tools: Callable[[str, str], Awaitable[list[agent.Tool]]] | None = None
 
 
 # ─── Step 1: retrieve ─────────────────────────────────────────────────────────
@@ -93,6 +96,11 @@ async def retrieve_documents(deps: ChatDeps, project_id: str, query: str) -> lis
         [(c.source, c.chunk_index) for c in doc_chunks],
     )
     return doc_chunks
+
+
+async def connected_tools(deps: ChatDeps, project_id: str, question: str) -> list[agent.Tool]:
+    """What to add to production_tools() for the outside sources, if any."""
+    return await deps.connected_tools(project_id, question) if deps.connected_tools else []
 
 
 def production_tools(
@@ -212,10 +220,18 @@ _SOURCES_ONLY = (
 )
 
 
+_NOTION = (
+    "The user's Notion workspace is one of their sources too, and it has not been searched "
+    "yet.  If the documents below don't fully answer the question, use search_notion before "
+    "you say that something can't be found.\n\n"
+)
+
+
 def loop_instructions(tools: list[agent.Tool], max_steps: int) -> str:
     """What build_prompt adds when the model may search again."""
+    notion = _NOTION if any(t.name == "search_notion" for t in tools) else ""
     return (
-        f"{agent.tool_instructions(tools)}\n\n"
+        f"{agent.tool_instructions(tools)}\n\n{notion}"
         "The documents were already searched once, with the user's message as the query.  "
         "What that found is below.\n"
         "- If it answers the question, answer now.\n"
@@ -413,8 +429,8 @@ def build_prompt(message: str, session_id: str, ctx: ChatContext, instructions: 
 _UNCITED = (
     "Your answer cites no source, so check it before the user sees it.\n"
     "- If it states facts from the excerpts, give it again with their numbers, e.g. [1].\n"
-    "- If it states facts that are not in the excerpts, search for them with "
-    "search_documents, or leave them out and say they were not found.\n"
+    "- If it states facts that are not in the excerpts, search for them, "
+    "or leave them out and say they were not found.\n"
     "- If the message needs no sources (a greeting, or a request about this "
     "conversation), or your answer says that nothing was found, give it again.\n"
     "Reply with one JSON object, as before."
@@ -422,7 +438,7 @@ _UNCITED = (
 _NOTHING_FOUND = (
     "No search has found anything yet, so there is no source for any fact and no number "
     "to cite.\n"
-    "- If the message asks for information, use search_documents now with other words, "
+    "- If the message asks for information, search again now with other words, "
     "and name what the message refers to.\n"
     "- If it needs no sources (a greeting, or a request about this conversation), give "
     "the same answer again.\n"
@@ -546,7 +562,10 @@ async def run_chat(
 
     await emit(_first_search_events(message))
     ctx = await retrieve(deps, project_id, session_id, message, web_search)
-    tools = production_tools(deps, project_id, web=False)
+    tools = [
+        *production_tools(deps, project_id, web=False),
+        *await connected_tools(deps, project_id, message),
+    ]
     prompt = build_prompt(message, session_id, ctx, loop_instructions(tools, limits.max_steps))
     await emit(_first_search_events(message, prompt))
 

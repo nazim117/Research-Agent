@@ -20,6 +20,7 @@
 #   embeddings.py    — turn text into a 768-float vector via the TEI service
 #   vectors.py       — store and search vectors in Qdrant, always filtered by project_id
 #   rag.py           — chunk + ingest documents; retrieve relevant chunks (per project)
+#   connections.py   — sign in to outside services over MCP; notion.py has its tools
 #   chat_pipeline.py — the /chat steps, with I/O injected through ChatDeps
 #   llm.py           — send a message list to the configured LLM backend, get a reply
 
@@ -28,6 +29,7 @@ import asyncio
 import json
 import logging
 import os
+import secrets
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 
@@ -39,10 +41,11 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request as StarletteRequest
@@ -53,10 +56,12 @@ import briefing
 import chat_pipeline
 import deep_research
 import env_config
+import notion
 import rag
 import standup
 import web_tools
 from config import settings
+from connections import Connection, ConnectionFailed, ProjectConnections, token_store
 from document_state import DocumentStateStore
 from embeddings import embed
 from embeddings import get_model_info as get_embeddings_model_info
@@ -82,6 +87,15 @@ vstore = VectorStore(url=settings.qdrant_url)
 transcript_store = TranscriptStore(settings.sqlite_path)
 document_state_store = DocumentStateStore(settings.sqlite_path)
 flashcard_store = FlashcardStore(settings.sqlite_path)
+project_connections = ProjectConnections(settings.sqlite_path)
+notion_connection = Connection(
+    "notion",
+    notion.SERVER_URL,
+    notion.READ_TOOLS,
+    store=token_store(settings.sqlite_path),
+    # The SDK fills in {issuer_hash}: which service the browser comes back from.
+    redirect_uri=settings.public_base_url.rstrip("/") + "/connections/notion/{issuer_hash}/callback",
+)
 
 # nomic-embed-text always produces 768-dimensional vectors.
 # This must match the dimension used when the Qdrant collections were created.
@@ -123,6 +137,7 @@ async def lifespan(app: FastAPI):
     await transcript_store.init()
     await document_state_store.init()
     await flashcard_store.init()
+    await project_connections.init()
 
     # Fail fast if the LLM configuration is incomplete — better to refuse to
     # start than to discover a missing API key on the first real user request.
@@ -594,6 +609,99 @@ async def post_web_search_test():
     return {"ok": True, "message": f"{label} works. First result: {results[0]['title']}"}
 
 
+# Routes — Notion as an outside source (see connections.py)
+
+# Ties the browser that started signing in to the one that comes back, so that
+# nobody can make a user's browser finish a sign-in to somebody else's account.
+# Cookies don't look at the port, so the one set through the dashboard's proxy
+# also reaches the callback.
+_SIGN_IN_COOKIE = "connect_session"
+
+
+class ConnectionOut(BaseModel):
+    state: str  # not_connected | connected | expired
+    workspace: str | None  # the name of the Notion workspace, if known
+
+
+class ConnectStartOut(BaseModel):
+    url: str  # where the user approves the connection
+
+
+@app.get("/connections/notion", response_model=ConnectionOut, dependencies=[Depends(_check_origin)])
+async def get_notion_connection() -> ConnectionOut:
+    status = await notion_connection.status()
+    return ConnectionOut(state=status.state, workspace=status.workspace)
+
+
+@app.post("/connections/notion/connect", response_model=ConnectStartOut, dependencies=[Depends(_check_origin)])
+async def post_notion_connect(response: Response) -> ConnectStartOut:
+    """Start signing in to Notion.  The dashboard opens the returned URL."""
+    session_id = secrets.token_urlsafe(32)
+    try:
+        url = await notion_connection.start(session_id)
+    except ConnectionFailed as exc:
+        raise HTTPException(502, str(exc)) from exc
+    # Lax: it must come along when Notion sends the browser back.
+    response.set_cookie(
+        _SIGN_IN_COOKIE, session_id, max_age=3600, httponly=True, samesite="lax",
+        secure=settings.public_base_url.startswith("https://"),
+    )
+    return ConnectStartOut(url=url)
+
+
+@app.get("/connections/notion/{issuer_hash}/callback", response_class=HTMLResponse)
+async def get_notion_callback(issuer_hash: str, request: Request) -> HTMLResponse:
+    """Where Notion sends the browser back to.  The SDK checks the URL."""
+    try:
+        await notion_connection.finish(str(request.url), request.cookies.get(_SIGN_IN_COOKIE) or "none")
+        title, text, status = "Notion is connected", (
+            "You can close this tab.  Turn Notion on in the Sources panel of each project that may use it."
+        ), 200
+    except ConnectionFailed as exc:
+        title, text, status = "Notion is not connected", str(exc), 400
+    page = HTMLResponse(
+        f"<!doctype html><meta charset=utf-8><title>{title}</title>"
+        "<body style='font-family:system-ui;max-width:32rem;margin:15vh auto;padding:0 1rem;"
+        f"color-scheme:dark light'><h1>{title}</h1><p>{text}</p>",
+        status_code=status,
+    )
+    page.delete_cookie(_SIGN_IN_COOKIE)
+    return page
+
+
+@app.delete("/connections/notion", dependencies=[Depends(_check_origin)])
+async def delete_notion_connection():
+    """Forget the tokens, and turn Notion off in every project."""
+    await project_connections.delete_by_connection("notion")
+    await notion_connection.disconnect()
+    return {"ok": True}
+
+
+@app.get("/projects/{project_id}/connections/notion")
+async def get_project_notion(project_id: str):
+    """Whether this project may use Notion, and whether that works now."""
+    await _require_project(project_id)
+    return {
+        "enabled": await project_connections.enabled(project_id, "notion"),
+        "state": (await notion_connection.status()).state,
+    }
+
+
+@app.patch("/projects/{project_id}/connections/notion", dependencies=[Depends(_check_origin)])
+async def set_project_notion(project_id: str, req: SetSourceEnabledRequest):
+    await _require_project(project_id)
+    await project_connections.set_enabled(project_id, "notion", req.enabled)
+    return {"enabled": req.enabled}
+
+
+async def _connected_tools(project_id: str, question: str) -> list[agent.Tool]:
+    """The Notion tools, if the user turned Notion on for this project.  With an
+    expired sign-in they are still offered: their error tells what to do."""
+    if not await project_connections.enabled(project_id, "notion"):
+        return []
+    return notion.notion_tools(notion_connection, question, settings.research_page_chars)
+
+
 # Routes — project CRUD
 @app.post("/projects", response_model=ProjectOut)
 async def post_projects(req: ProjectCreateRequest) -> ProjectOut:
@@ -651,6 +759,7 @@ async def delete_project(project_id: str):
     await transcript_store.delete_by_project(project_id)
     await document_state_store.delete_by_project(project_id)
     await flashcard_store.delete_by_project(project_id)
+    await project_connections.delete_by_project(project_id)
 
     deleted = await project_store.delete(project_id)
     if not deleted:
@@ -1168,18 +1277,27 @@ async def post_research_stream(req: ResearchRequest):
 
 async def _run_research(req: ResearchRequest, on_event: agent.OnEvent | None = None) -> agent.AgentResult:
     earlier = await store.history(req.project_id, req.session_id, limit=6) if req.session_id else []
-    tools, llm, limits = _research_setup(req, on_event, earlier)
+    connected = await _connected_tools(req.project_id, _typed(req, earlier))
+    tools, llm, limits = _research_setup(req, on_event, earlier, connected)
     start = agent.after_conversation(req.message, tools, limits.max_steps, earlier)
     result = await agent.run_agent(req.message, tools, llm, limits, on_event, start)
     await _save_research(req, result)
     return result
 
 
+def _typed(req: ResearchRequest, earlier: Sequence[dict]) -> str:
+    """What the user typed, which decides which URLs may be opened.  Never the
+    earlier answers: a model wrote those."""
+    return "\n".join([*(m["content"] for m in earlier if m["role"] == "user"), req.message])
+
+
 def _research_setup(
     req: ResearchRequest, on_event: agent.OnEvent | None = None, earlier: Sequence[dict] = (),
+    connected: Sequence[agent.Tool] = (),
 ):
     """(tools, llm, limits) for one /research request.  on_event is for the
-    researchers it may send out; pass the same one to run_agent."""
+    researchers it may send out; pass the same one to run_agent.  connected:
+    the tools of outside sources."""
     max_steps = settings.research_max_steps
     if req.max_steps is not None:
         max_steps = min(req.max_steps, max_steps)
@@ -1191,15 +1309,12 @@ def _research_setup(
         input_price_per_million=settings.llm_input_price_per_million,
         output_price_per_million=settings.llm_output_price_per_million,
     )
-    # What the user typed decides which URLs may be opened.  Never the earlier
-    # answers: a model wrote those.
-    typed = [m["content"] for m in earlier if m["role"] == "user"] + [req.message]
     tools = chat_pipeline.production_tools(
         _chat_deps(), req.project_id, web=req.web_search,
-        question="\n".join(typed), page_chars=settings.research_page_chars,
+        question=_typed(req, earlier), page_chars=settings.research_page_chars,
     )
     tools, llm = deep_research.research_tools(
-        req.message, tools, chat_with_usage,
+        req.message, [*tools, *connected], chat_with_usage,
         deep_research.DeepLimits(
             max_questions=settings.deep_research_max_questions,
             max_rounds=settings.deep_research_max_rounds,
@@ -1352,6 +1467,7 @@ def _chat_deps() -> chat_pipeline.ChatDeps:
         memory_collection=settings.qdrant_collection,
         memory_k=settings.memory_search_k,
         memory_threshold=settings.memory_score_threshold,
+        connected_tools=_connected_tools,
     )
 
 

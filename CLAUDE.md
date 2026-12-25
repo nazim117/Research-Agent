@@ -236,6 +236,24 @@ LLM calls and theirs share one `_Budget`; once it has split,
 `DEEP_RESEARCH_MAX_TOKENS` covers the whole run and `RESEARCH_MAX_COST_USD`
 always does.
 
+### Outside sources: Notion (`connections.py`, `notion.py`)
+
+`connections.Connection` is an MCP client for one server the user signs in to,
+with the official SDK (`mcp`): OAuth through `OAuthApp`, tokens in
+`connections/oauth.sqlite3` next to `chat.db`, never sent to the dashboard.
+`notion.py` puts two agent tools on Notion's hosted server
+(`mcp.notion.com`): `search_notion` and `read_notion_page`. Rules in code:
+`Connection.call` runs only the read tools in `notion.READ_TOOLS` (the token
+itself could also write), a page can be read only after a search, a page that
+was read, or the user mentioned it, and Notion is off in every project until
+the user turns it on there (`ProjectConnections`, table `project_connections`).
+`main._connected_tools` adds the tools to `/chat` and `/research`;
+`/research/deep` and the evals don't get them. Sign-in returns to
+`PUBLIC_BASE_URL` (default `http://localhost:8090`), and a cookie ties it to
+the browser that started it. A second service: another `Connection` plus a
+module like `notion.py`. `tests/notion_stand_in.py` is a real MCP server with a
+real OAuth sign-in for the tests.
+
 ### Deep research: `POST /research/deep` (`deep_research.py`)
 
 The fixed pipeline that always splits. The app doesn't use it: it is the
@@ -281,7 +299,8 @@ the swappable `Chunker` / `Retriever` protocols), `chat_pipeline.py` (the
 `/chat` steps above), `agent.py` (the `/research` loop), `deep_research.py`
 (`/research/deep`), `web_tools.py`
 (`web_search`, `web_fetch`), `fetch_guard.py` (public addresses only),
-`web_pages.py` (`read_page` helpers), `llm.py` (provider
+`web_pages.py` (`read_page` helpers), `connections.py` (MCP client and
+sign-in), `notion.py` (its agent tools), `llm.py` (provider
 dispatch, plus the `LLM_MAX_TOKENS` / `LLM_TIMEOUT_S` limits), `transcript.py`, `flashcards.py`,
 `document_state.py`, `briefing.py` / `standup.py` (LLM-generated summaries),
 `extractors.py`, `ollama_models.py`, `env_config.py`, `health.py`.

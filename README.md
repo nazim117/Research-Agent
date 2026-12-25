@@ -239,6 +239,7 @@ hand-editing `.env` — see [Quick Start](#quick-start).
 | `SEARXNG_BASE_URL` | `http://localhost:8085` | Address of the bundled SearXNG (see `docker-compose.yml`'s `searxng` service) |
 | `EXA_API_KEY` | empty | Needed when `SEARCH_PROVIDER=exa` |
 | `BRAVE_SEARCH_API_KEY` | empty | Needed when `SEARCH_PROVIDER=brave` |
+| `PUBLIC_BASE_URL` | `http://localhost:8090` | Address of the chat-agent as your browser reaches it. Notion returns here after you connect it in Settings > Notion. Must be https unless it is localhost |
 | `SQLITE_PATH` | `chat.db` | SQLite database path |
 | `PORT` | `8080` | FastAPI port |
 | `QDRANT_URL` | `http://localhost:6333` | Qdrant URL |
@@ -417,5 +418,6 @@ Research Agent is the entire scope of this repository:
 - Bundled embeddings service (Hugging Face Text Embeddings Inference)
 - Local Ollama chat, or a cloud OpenAI-compatible chat provider
 - Bundled SearXNG web search, or Exa or Brave Search as alternatives
+- Notion as a read-only source, over MCP: connect it once, then turn it on per project
 - React dashboard with a first-run Setup Wizard and a Settings page
 - Chrome extension

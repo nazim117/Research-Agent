@@ -163,6 +163,11 @@ class Settings(BaseSettings):
     exa_api_key: str = ""
     brave_search_api_key: str = ""
 
+    # Where outside services such as Notion send the browser back to after the
+    # user approved (see connections.py): this service, as the browser reaches it.
+    # Must be https unless it is localhost.
+    public_base_url: str = "http://localhost:8090"
+
     @property
     def llm_parallel(self) -> int:
         """How many LLM calls one deep research run may have in flight."""

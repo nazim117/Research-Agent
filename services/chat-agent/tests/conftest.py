@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import sys
 import uuid
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -29,6 +30,16 @@ import pytest_asyncio
 _SERVICE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SERVICE_DIR not in sys.path:
     sys.path.insert(0, _SERVICE_DIR)
+
+
+# ─── Outside sources ──────────────────────────────────────────────────────────
+
+@pytest.fixture(autouse=True)
+def _no_connections(monkeypatch):
+    """Most tests call routes without the app's startup, so without its tables.
+    Notion is off in every project unless a test replaces this."""
+    if main := sys.modules.get("main"):
+        monkeypatch.setattr(main.project_connections, "enabled", AsyncMock(return_value=False))
 
 
 # ─── Reachability helpers ─────────────────────────────────────────────────────

@@ -99,7 +99,7 @@ class Tool:
     run: Callable[[dict], Awaitable[list[Source] | Delegated]]
 
 
-def _query_arg(args: dict) -> str:
+def query_arg(args: dict) -> str:
     query = args.get("query")
     if not isinstance(query, str) or not query.strip():
         raise ToolError('needs a non-empty "query" string, e.g. {"query": "launch date"}')
@@ -109,7 +109,7 @@ def _query_arg(args: dict) -> str:
 def document_search_tool(search: Callable[[str], Awaitable[list]]) -> Tool:
     """search(query) returns rag.Chunk objects, already scoped to one project."""
     async def run(args: dict) -> list[Source]:
-        chunks = await search(_query_arg(args))
+        chunks = await search(query_arg(args))
         return [Source(c.source, c.chunk_index, c.text) for c in chunks]
 
     return Tool(
@@ -145,7 +145,7 @@ def web_search_tool(
 
     async def run(args: dict) -> list[Source]:
         nonlocal failures
-        query = _query_arg(args)
+        query = query_arg(args)
         if failures >= _MAX_SEARCH_FAILURES:
             raise ToolError(
                 "web search is not working, so don't use it again.  Read pages you "
@@ -175,19 +175,63 @@ def web_search_tool(
     )
 
 
-def read_page_tool(
-    fetch: Callable[[str], Awaitable[dict]], allowed: UrlAllowlist, page_chars: int = 12_000,
-) -> Tool:
-    """Open a web page and return its text as numbered passages.  fetch(url)
-    is web_tools.web_fetch or a stand-in.
+class Pages:
+    """The pages one run has read, given out in parts.
 
     A long page comes in parts of about page_chars characters, because
     everything a tool returns is sent again with every later LLM call.
     Pages are kept for the length of the run, so part 2 needs no new request.
     """
-    pages: dict[str, tuple[list[list[Source]], bool]] = {}
 
-    async def load(url: str) -> tuple[list[list[Source]], bool]:
+    def __init__(self, page_chars: int) -> None:
+        self._page_chars = page_chars
+        self._pages: dict[str, tuple[list[list[Source]], bool]] = {}
+
+    async def read(
+        self, key: str, args: dict, load: Callable[[], Awaitable[tuple[list[Source], bool]]],
+    ) -> list[Source]:
+        """The part that args asks for.  load() gets the page the first time:
+        its passages (at least one), and whether its end is missing."""
+        try:
+            part = int(args.get("part") or 1)
+        except (TypeError, ValueError):
+            raise ToolError('"part" must be a whole number') from None
+
+        if key not in self._pages:
+            passages, truncated = await load()
+            self._pages[key] = self._split(passages), truncated
+        parts, truncated = self._pages[key]
+        if not 1 <= part <= len(parts):
+            raise ToolError(f"there is no part {part}: this page has {len(parts)} part(s)")
+
+        found = parts[part - 1]
+        note = ""
+        if part < len(parts):
+            note = f'(End of part {part} of {len(parts)}.  For more, use "part": {part + 1}.)'
+        elif truncated:
+            note = "(The page was too large to load in full.  The rest is missing.)"
+        return [*found[:-1], replace(found[-1], note=note)]
+
+    def _split(self, passages: list[Source]) -> list[list[Source]]:
+        parts: list[list[Source]] = [[]]
+        used = 0
+        for p in passages:
+            if parts[-1] and used + len(p.text) > self._page_chars:
+                parts.append([])
+                used = 0
+            parts[-1].append(p)
+            used += len(p.text)
+        return parts
+
+
+def read_page_tool(
+    fetch: Callable[[str], Awaitable[dict]], allowed: UrlAllowlist, page_chars: int = 12_000,
+) -> Tool:
+    """Open a web page and return its text as numbered passages.  fetch(url)
+    is web_tools.web_fetch or a stand-in."""
+    pages = Pages(page_chars)
+
+    async def load(url: str) -> tuple[list[Source], bool]:
         try:
             page = await fetch(url)
         except WebToolError as exc:
@@ -202,15 +246,7 @@ def read_page_tool(
                 f"{url} has no readable text (type {content_type or 'unknown'}).  "
                 "It may be a PDF, an image, or a page that needs JavaScript"
             )
-        parts: list[list[Source]] = [[]]
-        used = 0
-        for i, passage in enumerate(split_passages(text)):
-            if parts[-1] and used + len(passage) > page_chars:
-                parts.append([])
-                used = 0
-            parts[-1].append(Source(url, i, passage))
-            used += len(passage)
-        return parts, bool(page.get("truncated"))
+        return [Source(url, i, p) for i, p in enumerate(split_passages(text))], bool(page.get("truncated"))
 
     async def run(args: dict) -> list[Source]:
         wanted = args.get("url")
@@ -222,24 +258,7 @@ def read_page_tool(
                 "that URL is not allowed.  Only URLs that web_search returned or "
                 "that the user wrote in the question can be opened"
             )
-        try:
-            part = int(args.get("part") or 1)
-        except (TypeError, ValueError):
-            raise ToolError('"part" must be a whole number') from None
-
-        if url not in pages:
-            pages[url] = await load(url)
-        parts, truncated = pages[url]
-        if not 1 <= part <= len(parts):
-            raise ToolError(f"there is no part {part}: this page has {len(parts)} part(s)")
-
-        found = parts[part - 1]
-        note = ""
-        if part < len(parts):
-            note = f'(End of part {part} of {len(parts)}.  For more, use "part": {part + 1}.)'
-        elif truncated:
-            note = "(The page was too large to load in full.  The rest is missing.)"
-        return [*found[:-1], replace(found[-1], note=note)]
+        return await pages.read(url, args, lambda: load(url))
 
     return Tool(
         name="read_page",

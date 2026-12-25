@@ -6,6 +6,7 @@ import GeneralTab from './tabs/GeneralTab.jsx';
 import LlmModelsTab from './tabs/LlmModelsTab.jsx';
 import EmbeddingsTab from './tabs/EmbeddingsTab.jsx';
 import WebSearchTab from './tabs/WebSearchTab.jsx';
+import NotionTab from './tabs/NotionTab.jsx';
 import AdvancedTab from './tabs/AdvancedTab.jsx';
 import MarketplaceTab from './tabs/MarketplaceTab.jsx';
 import '../wizard/wizard.css';
@@ -16,6 +17,7 @@ const TAB_TITLES = {
   'llm-models': 'LLM Models',
   embeddings: 'Embeddings',
   'web-search': 'Web search',
+  notion: 'Notion',
   advanced: 'Advanced',
   marketplace: 'Marketplace',
 };
@@ -76,6 +78,7 @@ export default function SettingsPage({ onClose, projects, activeId, onSelectProj
             {activeTab === 'llm-models' && <LlmModelsTab />}
             {activeTab === 'embeddings' && <EmbeddingsTab />}
             {activeTab === 'web-search' && <WebSearchTab />}
+            {activeTab === 'notion' && <NotionTab />}
             {activeTab === 'advanced' && <AdvancedTab onDirtyChange={setHasUnsavedChanges} setToast={setToast} />}
             {activeTab === 'marketplace' && <MarketplaceTab />}
           </div>

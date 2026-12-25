@@ -6,6 +6,7 @@ const GROUPS = [
       { id: 'llm-models', label: 'LLM Models' },
       { id: 'embeddings', label: 'Embeddings' },
       { id: 'web-search', label: 'Web search' },
+      { id: 'notion', label: 'Notion' },
     ],
   },
   {

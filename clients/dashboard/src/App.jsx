@@ -223,18 +223,57 @@ function DropZone({ busy, url, setUrl, onFile, onUrl }) {
   );
 }
 
-function LeftPane({ projectId, sourcesKey, onSourcesChange, setToast }) {
+// The user's Notion workspace: searched live, so there are no chunks to count.
+function NotionSource({ notion, onToggle, onOpenSettings }) {
+  const connected = notion.state === 'connected';
+  return (
+    <div className={`source-item${notion.enabled && connected ? '' : ' source-item-disabled'}`} data-testid="notion-source">
+      <input
+        type="checkbox"
+        checked={notion.enabled}
+        disabled={!connected && !notion.enabled}
+        onChange={e => onToggle(e.target.checked)}
+        aria-label="Use Notion in this project"
+        title={notion.enabled ? 'This project can search your Notion — click to turn off' : 'Off for this project — click to turn on'}
+      />
+      <span className="source-name">Notion</span>
+      {connected
+        ? <span className="source-chunks">whole workspace</span>
+        : (
+          <button type="button" className="link-btn" onClick={onOpenSettings}>
+            {notion.state === 'expired' ? 'Connect again' : 'Connect'}
+          </button>
+        )}
+    </div>
+  );
+}
+
+function LeftPane({ projectId, sourcesKey, onSourcesChange, onOpenNotionSettings, setToast }) {
   const [busy, setBusy] = useState(false);
   const [url, setUrl] = useState('');
   const [searchQ, setSearchQ] = useState('');
   const [searchResults, setSearchResults] = useState([]);
   const [searching, setSearching] = useState(false);
   const [sources, setSources] = useState([]);
+  const [notion, setNotion] = useState(null); // {enabled, state}; null = unknown
   const [flashcardSourceBusy, setFlashcardSourceBusy] = useState(null);
 
   useEffect(() => {
     if (!projectId) { setSources([]); return; }
   }, [projectId]);
+
+  // Signing in to Notion happens in another tab, so look again on return.
+  useEffect(() => {
+    setNotion(null);
+    if (!projectId) return;
+    let current = true;
+    const load = () => api.getProjectNotion(projectId)
+      .then(n => { if (current) setNotion(n); })
+      .catch(() => { if (current) setNotion(null); });
+    load();
+    window.addEventListener('focus', load);
+    return () => { current = false; window.removeEventListener('focus', load); };
+  }, [projectId, sourcesKey]);
 
   useEffect(() => {
     if (!projectId) { setSources([]); return; }
@@ -303,6 +342,15 @@ function LeftPane({ projectId, sourcesKey, onSourcesChange, setToast }) {
       setToast({ message: `Flashcard generation failed: ${err.message}` });
     } finally {
       setFlashcardSourceBusy(null);
+    }
+  }
+
+  async function handleToggleNotion(enabled) {
+    try {
+      await api.setProjectNotion(projectId, enabled);
+      setNotion(n => ({ ...n, enabled }));
+    } catch (err) {
+      setToast({ message: `Could not turn Notion ${enabled ? 'on' : 'off'}: ${err.message}` });
     }
   }
 
@@ -418,6 +466,9 @@ function LeftPane({ projectId, sourcesKey, onSourcesChange, setToast }) {
               </div>
             ))
           )}
+          {notion && (
+            <NotionSource notion={notion} onToggle={handleToggleNotion} onOpenSettings={onOpenNotionSettings} />
+          )}
         </div>
 
       </div>
@@ -440,7 +491,7 @@ const CHAT_SESSION_ID = 'default';
 // part (tool research_parts).  That step then has `parts`, each with a
 // question and steps of its own.
 
-const TOOL_ICONS = { search_documents: IconSearch, web_search: IconGlobe, read_page: IconGlobe, research_parts: IconSparkles };
+const TOOL_ICONS = { search_documents: IconSearch, web_search: IconGlobe, read_page: IconGlobe, search_notion: IconSearch, read_notion_page: IconBook, research_parts: IconSparkles };
 
 // Fold one streamed event into a message's steps array.
 function applyAgentEvent(steps, event) {
@@ -497,7 +548,7 @@ function AgentTrace({ steps, running, stats, research }) {
   const [open, setOpen] = useState(null);       // null = follow `running`
   const expanded = open ?? running;
   const every = allSteps(steps);
-  const searches = every.filter(s => ['search_documents', 'web_search'].includes(s.tool) && s.status !== 'error').length;
+  const searches = every.filter(s => ['search_documents', 'web_search', 'search_notion'].includes(s.tool) && s.status !== 'error').length;
   const researchers = steps.reduce((n, s) => n + (s.parts?.length ?? 0), 0);
 
   let summary;
@@ -1476,6 +1527,10 @@ export default function App() {
         projectId={activeId}
         sourcesKey={sourcesKey}
         onSourcesChange={() => setSourcesKey(k => k + 1)}
+        onOpenNotionSettings={() => {
+          localStorage.setItem('settingsTab', JSON.stringify('notion'));
+          setShowSettings(true);
+        }}
         setToast={setToast}
       />
       <PaneResizer
@@ -1512,7 +1567,7 @@ export default function App() {
 
       {showSettings && (
         <SettingsPage
-          onClose={() => setShowSettings(false)}
+          onClose={() => { setShowSettings(false); setSourcesKey(k => k + 1); }}
           projects={projects}
           activeId={activeId}
           onSelectProject={selectProject}
