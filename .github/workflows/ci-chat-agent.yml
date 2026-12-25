@@ -84,7 +84,7 @@ jobs:
       # tools will return isError=true, which is exactly the path we test).
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version: '1.26'
           cache-dependency-path: services/mcp-server/go.sum
 
       - name: Start mcp-server
