@@ -238,7 +238,7 @@ function NotionSource({ notion, onToggle, onOpenSettings }) {
       />
       <span className="source-name">Notion</span>
       {connected
-        ? <span className="source-chunks">whole workspace</span>
+        ? <span className="source-chunks">{notion.enabled ? 'whole workspace' : 'off, tick to use'}</span>
         : (
           <button type="button" className="link-btn" onClick={onOpenSettings}>
             {notion.state === 'expired' ? 'Connect again' : 'Connect'}

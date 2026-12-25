@@ -50,7 +50,18 @@ test('connect Notion, turn it on for the project, then disconnect', async ({ pag
   server.state = 'connected';
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(page.getByRole('status')).toContainText("Connected to Ana's Notion");
+
+  // The project can be turned on right there, and off and on in Sources.
+  const inSettings = page.getByLabel(`Use Notion in “${FIXTURES.project.name}”`);
+  await expect(inSettings).not.toBeChecked();
+  await inSettings.click();
+  await expect(inSettings).toBeChecked();
+  expect(server.enabled).toBe(true);
   await page.getByTestId('settings-close').click();
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(source).toContainText('off, tick to use');
+  expect(server.enabled).toBe(false);
 
   await toggle.click();
   await expect(toggle).toBeChecked();
