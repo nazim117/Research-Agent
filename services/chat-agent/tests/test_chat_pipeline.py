@@ -159,8 +159,8 @@ async def test_run_chat_saves_turn_after_llm():
     deps, log = _deps(AsyncMock(return_value=LLMResult(text="answer")))
     turn = await run_chat(deps, "p", SESSION, "q")
     assert turn.reply == "answer"
-    assert log == [("append", "user"), ("upsert", "user"),
-                   ("append", "assistant"), ("upsert", "assistant")]
+    assert log == [("append", "user"), ("append", "assistant"),
+                   ("upsert", "user"), ("upsert", "assistant")]
 
 
 @pytest.mark.asyncio

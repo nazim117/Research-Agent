@@ -247,6 +247,9 @@ class Citation(BaseModel):
 class ResearchRequest(BaseModel):
     project_id: str
     message: str
+    # The conversation to save the question and the answer in.  Leave it out to
+    # save nothing.
+    session_id: str | None = None
     # Offer the agent the web tools: web_search and read_page.  The user decides
     # whether the web is allowed; the agent decides whether to use it.
     web_search: bool = False
@@ -1122,11 +1125,12 @@ async def post_research(req: ResearchRequest) -> ResearchResponse:
     needs, within the step and budget limits, then answers.  For a question
     with many parts it can send out researchers, one per part.
 
-    Unlike /chat this is stateless: it reads no conversation history and
-    saves nothing to memory, so each question is researched from scratch.
+    Unlike /chat it reads no conversation history, so each question is
+    researched from scratch.  With a session_id, the turn is saved to it.
     """
     await _require_project(req.project_id)
     result = await agent.run_agent(req.message, *_research_setup(req))
+    await _save_research(req, result)
     return _research_response(req, result)
 
 
@@ -1160,6 +1164,7 @@ async def post_research_stream(req: ResearchRequest):
     async def run(on_event: agent.OnEvent) -> dict:
         tools, llm, limits = _research_setup(req, on_event)
         result = await agent.run_agent(req.message, tools, llm, limits, on_event)
+        await _save_research(req, result)
         return _research_response(req, result).model_dump()
 
     return _event_stream(run)
@@ -1196,6 +1201,19 @@ def _research_setup(req: ResearchRequest, on_event: agent.OnEvent | None = None)
         on_event,
     )
     return tools, llm, limits
+
+
+async def _save_research(req: ResearchRequest, result: agent.AgentResult) -> None:
+    """Save the turn like a chat turn.  A failure is only logged: the answer
+    took minutes and money, so the user must still get it."""
+    if not req.session_id or not result.answer.strip():
+        return
+    try:
+        await asyncio.shield(chat_pipeline.save(
+            _chat_deps(), req.project_id, req.session_id, req.message, None, result.answer, result.citations,
+        ))
+    except Exception:
+        logger.exception("could not save the research turn")
 
 
 def _researcher_limits() -> agent.AgentLimits:
@@ -1242,7 +1260,7 @@ async def post_deep_research(req: DeepResearchRequest) -> DeepResearchResponse:
     plan, research the parts in parallel, check for gaps, write.
 
     Takes minutes rather than seconds, and answers only when it is done.
-    Stateless, like /research: it saves nothing.
+    Stateless: it reads no history and saves nothing.
     """
     await _require_project(req.project_id)
 

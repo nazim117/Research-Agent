@@ -211,15 +211,16 @@ told to answer), `RESEARCH_MAX_TOKENS` (token budget across calls) and
 `RESEARCH_MAX_COST_USD` (only with `LLM_INPUT/OUTPUT_PRICE_PER_MILLION` set).
 Budgets are checked after each call, and the final step is forced early when
 one more call of the same size would cross the budget. A run that is already
-over still gets that final step, so it always ends in an answer. `/research` is
-stateless: it reads no history and saves nothing. Tools are passed into
+over still gets that final step, so it always ends in an answer. `/research`
+reads no history; with a `session_id` it saves the turn with `chat_pipeline.save`
+(the dashboard sends one), without it nothing is saved. Tools are passed into
 `run_agent`, so the eval harness runs the same loop on its own throwaway
 project (`mode = "agent"` in an eval config). `POST /research/stream` runs
 the same loop with `run_agent`'s `on_event` hook and streams `step_start` /
 `action` / `step_done` events as NDJSON, then a `done` event with the full
-response. The dashboard's Research toggle uses it to show the agent's steps
+response. The dashboard's Web Search button uses it to show the agent's steps
 live (`AgentTrace` in `App.jsx`) and always sends `web_search: true`: there is
-no separate web search button; research turns are not saved to history.
+no separate research button.
 While it runs and the text box is empty, Send is a Stop button. It aborts the
 request; the server notices the closed connection and cancels the run.
 

@@ -113,20 +113,6 @@
       null
     ],
     [
-      "vstore.upsert",
-      "conversations",
-      "proj-golden",
-      [
-        68.0,
-        159.0
-      ],
-      {
-        "session_id": "sess-golden",
-        "role": "user",
-        "content": "What did we decide about the login bug, and is there a fix upstream?"
-      }
-    ],
-    [
       "store.append",
       "proj-golden",
       "sess-golden",
@@ -158,6 +144,20 @@
           "text": "Issue #42: login loop\nClosed by PR #57."
         }
       ]
+    ],
+    [
+      "vstore.upsert",
+      "conversations",
+      "proj-golden",
+      [
+        68.0,
+        159.0
+      ],
+      {
+        "session_id": "sess-golden",
+        "role": "user",
+        "content": "What did we decide about the login bug, and is there a fix upstream?"
+      }
     ],
     [
       "embed",

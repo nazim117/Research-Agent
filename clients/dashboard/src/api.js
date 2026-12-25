@@ -26,10 +26,10 @@ export const renameProject = (id, name) => patchProject(id, { name });
 export const chatStream = (projectId, sessionId, message, onEvent, signal) =>
   agentStream('/chat/stream', { project_id: projectId, session_id: sessionId, message }, onEvent, signal);
 
-// The research agent (POST /research/stream). Research always includes the web:
-// there is no separate web search button. Nothing is saved.
-export const researchStream = (projectId, message, onEvent, signal) =>
-  agentStream('/research/stream', { project_id: projectId, message, web_search: true }, onEvent, signal);
+// The research agent (POST /research/stream), behind the Web Search button. It
+// searches the documents and the web, and saves the turn like chat does.
+export const researchStream = (projectId, sessionId, message, onEvent, signal) =>
+  agentStream('/research/stream', { project_id: projectId, session_id: sessionId, message, web_search: true }, onEvent, signal);
 
 // Reads newline-delimited JSON events as they arrive and hands each one to
 // onEvent, so the UI can show the agent's steps live: step_start, action (its thought and tool call),
