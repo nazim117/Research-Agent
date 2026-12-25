@@ -109,6 +109,9 @@ had found every needed passage in seven of them and round 3 added none in any.
 So the default is now two rounds, the gap check may ask for less, and a round
 that finds no new passage is the last. A fair test needs a larger corpus.
 
+Rerun with those changes: cited recall 1.00, faithfulness 0.98, 44,300 tokens
+per question (52% fewer). Four of eight stopped after round 1.
+
 - **agent_recall:** did the research find the passages? Covers everything the
   researchers saw.
 - **cited_recall:** did they reach the answer? Only counts passages the answer

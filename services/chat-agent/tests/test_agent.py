@@ -69,6 +69,11 @@ def test_parse_action_accepts_line_breaks_in_a_string():
     assert parse_action('{"thought": "t", "answer": "One [1].\n\n**Two** [2]."}')["answer"] == "One [1].\n\n**Two** [2]."
 
 
+def test_parse_action_accepts_unescaped_quotes_in_an_answer():
+    reply = '{"thought": "t", "answer": "It says "same hardware" [2].\\nAnd \\"fast\\" [3]."}'
+    assert parse_action(reply)["answer"] == 'It says "same hardware" [2].\nAnd "fast" [3].'
+
+
 def test_parse_action_rejects_no_json():
     with pytest.raises(ValueError):
         parse_action("I think the answer is March.")
