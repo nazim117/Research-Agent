@@ -27,8 +27,7 @@ the Go `mcp-server`: its web tools are now plain Python in `web_tools.py`.
 Port gotcha: inside the Compose network, services reach searxng at
 `http://searxng:8080` (container port), not 8085 — 8085 is only the host-side
 mapping. When running chat-agent outside Docker use `http://localhost:8085`
-(`SEARXNG_BASE_URL`, set in `.env.example`; unset, search silently falls back to
-Brave or DuckDuckGo).
+(the default of `SEARXNG_BASE_URL`).
 The chat-agent host port (8090) is hard-coded in `clients/dashboard/vite.config.js`,
 `clients/extension/sidepanel.js`, `.vscode/tasks.json`, and `scripts/start.ps1`;
 change them together.
@@ -232,9 +231,14 @@ dispatch, plus the `LLM_MAX_TOKENS` / `LLM_TIMEOUT_S` limits), `transcript.py`, 
 ### Web tools (`web_tools.py`, `fetch_guard.py`)
 
 Plain functions, called in-process: they are ours and only this app uses them,
-so they don't sit behind a protocol. `web_search` picks SearXNG (if
-`SEARXNG_BASE_URL` set) → Brave (if `BRAVE_SEARCH_API_KEY` set) → scraping
-`lite.duckduckgo.com` as a last resort. `web_fetch` connects to public
+so they don't sit behind a protocol. `web_search` uses the one engine
+named by `SEARCH_PROVIDER` (`searxng` default, `exa`, `brave`). There is no
+fallback, on purpose: a broken engine raises `WebToolError` instead of sending
+queries elsewhere. SearXNG answers 200 with no results when the engines behind
+it block it, so `_searxng` turns `unresponsive_engines` into an error. Results
+may carry a `date`, which `dated_title` shows to the model. To add an engine:
+an entry in `_ENGINES`, its setting in `config.py` and `env_config.py`, and the
+dashboard's `searchEngines.js`. `web_fetch` connects to public
 addresses only: `fetch_guard.py` resolves each host once, checks the IPs and
 connects to a checked one, redirects included. Its client must keep
 `trust_env=False`, because httpx sends proxied requests around the guard. Any
@@ -251,7 +255,9 @@ secrets), and `GET`/`PUT /config/env[/{key}]`. The env-var endpoints are
 (`DASHBOARD_ORIGIN`, default `http://localhost:5173`) because chat-agent's
 general CORS policy is deliberately wide open (the Chrome extension's origin
 changes). `env_config.py` holds chat-agent's allowlisted vars (`LLM_PROVIDER`,
-`OLLAMA_*`, `OPENAI_*`, `SEARXNG_BASE_URL`, `BRAVE_SEARCH_API_KEY`). Don't add placeholder/stub affordances to
+`OLLAMA_*`, `OPENAI_*`, and the web search vars). Its `LIVE_KEYS` (web search)
+apply at once; the rest need a restart. `POST /config/web-search/test` runs one
+real search for Settings > Web search. Don't add placeholder/stub affordances to
 Settings/Wizard — every action there must do something real.
 
 ### UI work

@@ -229,6 +229,14 @@ async def test_web_search_tool_maps_results_to_sources():
     assert found == [Source("https://x.test", 0, "T\nS")]
 
 
+async def test_web_search_tool_shows_the_date():
+    async def fake_search(query, limit):
+        return [{"title": "T", "url": "https://x.test", "snippet": "S", "date": "2026-01-02"}]
+
+    found = await agent.web_search_tool(fake_search).run({"query": "q"})
+    assert found[0].text == "T (dated 2026-01-02)\nS"
+
+
 async def test_a_failed_web_search_becomes_a_tool_error():
     async def broken(query, limit):
         raise WebToolError("searxng down")

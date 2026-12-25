@@ -19,8 +19,8 @@ removed, and so has the Go `mcp-server` that used to run the web tools.
   no cloud dependency for RAG/memory — see [Configuration](#configuration))
 - Chats through local Ollama by default, or any OpenAI-compatible cloud
   provider (OpenAI, Claude, Grok, Groq, DeepSeek, ...) configured from Settings
-- Can search the web (self-hosted SearXNG by default, Brave as an optional
-  override) when explicitly turned on for a message
+- Can search the web (self-hosted SearXNG by default, or Exa or Brave with your
+  own key, picked in Settings) when explicitly turned on for a message
 - Ingests pasted text, files, URLs, webpages, and transcripts
 - Extracts decisions, action items, and risks from meeting transcripts
 - Provides a React dashboard (with a first-run Setup Wizard and a Settings
@@ -77,7 +77,7 @@ services/
     transcript.py           Transcript extraction and structured SQLite storage
     briefing.py             Project briefing assembler
     extractors.py           File, audio, YouTube, Wikipedia, and generic URL extraction
-    web_tools.py            web_search (SearXNG/Brave/DuckDuckGo) and web_fetch
+    web_tools.py            web_search (SearXNG, Exa or Brave) and web_fetch
     fetch_guard.py          Keeps web_fetch off private network addresses
     request_context.py      Per-request correlation id (contextvar)
     tests/                  pytest coverage for core backend behaviour
@@ -232,8 +232,10 @@ hand-editing `.env` — see [Quick Start](#quick-start).
 | `OPENAI_MODEL` | empty | Model name for the OpenAI-compatible chat backend |
 | `OPENAI_PROVIDER_LABEL` | `openai-compatible` | Name used in error messages |
 | `EMBEDDINGS_BASE_URL` | `http://localhost:8082` | The bundled embeddings service (see `docker-compose.yml`'s `embeddings` service). Not user-configurable beyond the URL — the model it serves is fixed at deploy time; changing it after documents exist would invalidate everything already embedded |
-| `SEARXNG_BASE_URL` | empty (`http://localhost:8085` in `.env.example`) | Bundled SearXNG web-search backend (see `docker-compose.yml`'s `searxng` service); takes precedence over `BRAVE_SEARCH_API_KEY` when set |
-| `BRAVE_SEARCH_API_KEY` | empty | Alternative web-search backend if you'd rather use Brave than SearXNG. With neither set, search falls back to scraping DuckDuckGo |
+| `SEARCH_PROVIDER` | `searxng` | Web-search engine: `searxng`, `exa` or `brave`. Only this one is used, with no fallback. This and the three variables below can be changed in Settings > Web search, without a restart |
+| `SEARXNG_BASE_URL` | `http://localhost:8085` | Address of the bundled SearXNG (see `docker-compose.yml`'s `searxng` service) |
+| `EXA_API_KEY` | empty | Needed when `SEARCH_PROVIDER=exa` |
+| `BRAVE_SEARCH_API_KEY` | empty | Needed when `SEARCH_PROVIDER=brave` |
 | `SQLITE_PATH` | `chat.db` | SQLite database path |
 | `PORT` | `8080` | FastAPI port |
 | `QDRANT_URL` | `http://localhost:6333` | Qdrant URL |
@@ -387,7 +389,8 @@ npm run lint
   to a cloud provider until you configure one).
 - Web search defaults to a bundled, self-hosted SearXNG instance (no API key,
   no third party) and only runs when explicitly turned on for a message;
-  Brave Search API is available as an opt-in alternative.
+  Exa and Brave Search are opt-in alternatives. Only the engine you picked is
+  used, so a failure never sends your queries to another one.
 - The research agent opens web pages only at public internet addresses, so a
   link can't make it read services on your own network.
 - CORS is permissive because the active backend is intended to run on localhost.
@@ -401,6 +404,6 @@ Research Agent is the entire scope of this repository:
 - Qdrant RAG/vector memory
 - Bundled embeddings service (Hugging Face Text Embeddings Inference)
 - Local Ollama chat, or a cloud OpenAI-compatible chat provider
-- Bundled SearXNG web search, or Brave Search API as an alternative
+- Bundled SearXNG web search, or Exa or Brave Search as alternatives
 - React dashboard with a first-run Setup Wizard and a Settings page
 - Chrome extension

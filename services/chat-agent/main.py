@@ -526,7 +526,24 @@ async def put_config_env(key: str, req: EnvVarUpdateRequest):
         env_config.set_env_var(key, req.value)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"ok": True}
+    return {"ok": True, "live": key in env_config.LIVE_KEYS}
+
+
+@app.post("/config/web-search/test", dependencies=[Depends(_check_origin)])
+async def post_web_search_test():
+    """Run one real search with the saved settings, for Settings > Web search.
+
+    Origin-checked like the settings themselves: with a paid engine, every
+    call costs the user money.
+    """
+    try:
+        results = await web_tools.web_search("latest space news", limit=3)
+        label = web_tools.search_engine_label()
+    except web_tools.WebToolError as exc:
+        return {"ok": False, "message": str(exc)}
+    if not results:
+        return {"ok": False, "message": f"{label} answered, but found nothing."}
+    return {"ok": True, "message": f"{label} works. First result: {results[0]['title']}"}
 
 
 # Routes — project CRUD

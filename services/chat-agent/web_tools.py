@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import codecs
-import html
 import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from email.message import Message
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -34,112 +35,130 @@ _SEARCH_TIMEOUT_S = 15.0
 _MAX_RESULTS = 10
 
 
-def search_backend() -> str:
-    """The search backend in use, best available first:
+@dataclass(frozen=True)
+class _Engine:
+    label: str
+    needs: str        # the setting it can't work without
+    needs_label: str
+    search: Callable[[str, int], Awaitable[list[dict]]]
 
-    1. searxng:    SEARXNG_BASE_URL is set (bundled in docker-compose.yml; no
-                   API key, no cost per query)
-    2. brave:      BRAVE_SEARCH_API_KEY is set
-    3. duckduckgo: no setup, but scraped from HTML, so a last resort
-    """
-    if settings.searxng_base_url:
-        return "searxng"
-    if settings.brave_search_api_key:
-        return "brave"
-    return "duckduckgo"
+
+def search_engine() -> str:
+    """The search engine the user picked (SEARCH_PROVIDER), once it is set up.
+
+    There is no fallback to another engine: that would hide a broken setup,
+    and could send queries to a company the user didn't choose."""
+    name = settings.search_provider
+    engine = _ENGINES.get(name)
+    if engine is None:
+        raise WebToolError(f"unknown search engine {name!r}: expected one of {sorted(_ENGINES)}")
+    if not getattr(settings, engine.needs):
+        raise WebToolError(f"{engine.label} has no {engine.needs_label}: add it in Settings > Web search")
+    return name
+
+
+def search_engine_label() -> str:
+    """Display name of the engine in use."""
+    return _ENGINES[search_engine()].label
 
 
 async def web_search(query: str, limit: int = 5) -> list[dict]:
-    """Search the web.  Returns [{"title", "url", "snippet"}, ...]."""
-    search = {"searxng": _searxng, "brave": _brave, "duckduckgo": _duckduckgo}[search_backend()]
+    """Search the web.  Returns [{"title", "url", "snippet"}, ...], best first.
+    A result also has "date" (YYYY-MM-DD) when the engine knows the page's age."""
+    engine = _ENGINES[search_engine()]
     limit = max(1, min(limit, _MAX_RESULTS))
-    return (await search(query, limit))[:limit]
+    try:
+        return (await engine.search(query, limit))[:limit]
+    except (AttributeError, TypeError, ValueError) as exc:  # JSON, but not the shape we know
+        raise WebToolError(f"{engine.label}: unexpected response: {_reason(exc)}") from exc
 
 
-async def _get(name: str, url: str, params: dict, headers: dict) -> httpx.Response:
-    """GET from a search backend.  No address guard: the URL is ours, and
+def dated_title(result: dict) -> str:
+    """A result's title as the model sees it, so it can tell old from new."""
+    title, date = result.get("title", ""), result.get("date")
+    return f"{title} (dated {date})".strip() if date else title
+
+
+async def _request(name: str, method: str, url: str, **kwargs) -> dict:
+    """Ask a search engine for JSON.  No address guard: the URL is ours, and
     SearXNG is normally on the private network."""
     try:
         async with httpx.AsyncClient(timeout=_SEARCH_TIMEOUT_S, follow_redirects=True) as client:
-            resp = await client.get(url, params=params, headers=headers)
+            resp = await client.request(method, url, **kwargs)
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise WebToolError(f"{name}: request failed: {_reason(exc)}") from exc
     if resp.status_code != 200:
         raise WebToolError(f"{name}: status {resp.status_code}: {resp.text[:200]}")
-    return resp
-
-
-def _results(name: str, resp: httpx.Response, path: tuple[str, ...], snippet: str) -> list[dict]:
-    """The result list at `path` in a JSON response, in our own shape."""
     try:
-        rows = resp.json()
-        for key in path:
-            rows = rows.get(key) or {}
-        return [
-            {"title": r.get("title") or "", "url": r.get("url") or "", "snippet": r.get(snippet) or ""}
-            for r in rows
-        ]
-    except (ValueError, AttributeError) as exc:
+        data = resp.json()
+    except ValueError as exc:
         raise WebToolError(f"{name}: unexpected response: {_reason(exc)}") from exc
+    if not isinstance(data, dict):
+        raise WebToolError(f"{name}: unexpected response: not a JSON object")
+    return data
+
+
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _result(row: dict, snippet: str, date: str) -> dict:
+    """One search result in our own shape.  snippet and date name the fields
+    that this engine keeps them in."""
+    text = row.get(snippet) or ""
+    if isinstance(text, list):  # Exa returns several excerpts
+        text = " … ".join(text)
+    result = {"title": row.get("title") or "", "url": row.get("url") or "", "snippet": text}
+    if day := _ISO_DATE.match(str(row.get(date) or "")):
+        result["date"] = day[0]
+    return result
 
 
 async def _searxng(query: str, limit: int) -> list[dict]:
     # Needs "json" under search.formats: see docker/searxng/settings.yml.
-    resp = await _get(
-        "searxng",
+    data = await _request(
+        "SearXNG",
+        "GET",
         f"{settings.searxng_base_url.rstrip('/')}/search",
-        {"q": query, "format": "json", "categories": "general"},
-        {"Accept": "application/json"},
+        params={"q": query, "format": "json", "categories": "general"},
+        headers={"Accept": "application/json"},
     )
-    return _results("searxng", resp, ("results",), snippet="content")
+    rows = data.get("results") or []
+    # SearXNG asks other engines, and answers 200 even when they all block it.
+    # Without this, a block would pass for "nothing was found".
+    if not rows and (failed := data.get("unresponsive_engines")):
+        reasons = ", ".join(f"{engine} ({why})" for engine, why in failed)
+        raise WebToolError(f"SearXNG found nothing, and these engines didn't answer it: {reasons}")
+    return [_result(r, snippet="content", date="publishedDate") for r in rows]
+
+
+async def _exa(query: str, limit: int) -> list[dict]:
+    data = await _request(
+        "Exa",
+        "POST",
+        "https://api.exa.ai/search",
+        json={"query": query, "numResults": limit, "contents": {"highlights": {"maxCharacters": 1000}}},
+        headers={"x-api-key": settings.exa_api_key},
+    )
+    return [_result(r, snippet="highlights", date="publishedDate") for r in data.get("results") or []]
 
 
 async def _brave(query: str, limit: int) -> list[dict]:
-    resp = await _get(
-        "brave",
+    data = await _request(
+        "Brave",
+        "GET",
         "https://api.search.brave.com/res/v1/web/search",
-        {"q": query, "count": limit, "search_lang": "en", "result_filter": "web"},
-        {"Accept": "application/json", "X-Subscription-Token": settings.brave_search_api_key},
+        params={"q": query, "count": limit, "search_lang": "en", "result_filter": "web"},
+        headers={"Accept": "application/json", "X-Subscription-Token": settings.brave_search_api_key},
     )
-    return _results("brave", resp, ("web", "results"), snippet="description")
+    rows = (data.get("web") or {}).get("results") or []
+    return [_result(r, snippet="description", date="page_age") for r in rows]
 
 
-# DuckDuckGo Lite writes class attributes in single quotes, after the href:
-#   href="//duckduckgo.com/l/?uddg=...&amp;rut=..." class='result-link'>Title</a>
-_DDG_LINK = re.compile(
-    r"""href="(//duckduckgo\.com/l/\?uddg=[^"]+)"[^>]*class='result-link'>([^<]+)</a>"""
-)
-_DDG_SNIPPET = re.compile(r"class='result-snippet'[^>]*>([\s\S]*?)</td>")
-_TAG = re.compile(r"<[^>]*>")
-
-
-def _clean(fragment: str) -> str:
-    """Text of an HTML fragment, with whitespace collapsed."""
-    return " ".join(html.unescape(_TAG.sub(" ", fragment)).split())
-
-
-async def _duckduckgo(query: str, limit: int) -> list[dict]:
-    # A rate-limited request gets a 202 with a CAPTCHA, which _get reports as
-    # a failure, so it doesn't pass for "nothing was found".
-    resp = await _get(
-        "duckduckgo",
-        "https://lite.duckduckgo.com/lite/",
-        {"q": query},
-        {
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0",
-            "Accept": "text/html,application/xhtml+xml",
-            "Accept-Language": "en-US,en;q=0.9",
-        },
-    )
-    snippets = _DDG_SNIPPET.findall(resp.text)
-    results = []
-    for i, (href, title) in enumerate(_DDG_LINK.findall(resp.text)):
-        # The link is a redirect that carries the real address in ?uddg=.
-        target = parse_qs(urlsplit(html.unescape(href)).query).get("uddg", [""])[0]
-        if target and _clean(title):
-            snippet = _clean(snippets[i]) if i < len(snippets) else ""
-            results.append({"title": _clean(title), "url": target, "snippet": snippet})
-    return results
+_ENGINES = {
+    "searxng": _Engine("SearXNG", "searxng_base_url", "address", _searxng),
+    "exa": _Engine("Exa", "exa_api_key", "API key", _exa),
+    "brave": _Engine("Brave", "brave_search_api_key", "API key", _brave),
+}
 
 
 # ─── web_fetch ────────────────────────────────────────────────────────────────

@@ -34,10 +34,9 @@ services:
       # Embeddings are served by the bundled "embeddings" service below
       # (Text Embeddings Inference), not Ollama — resolved by service name.
       - EMBEDDINGS_BASE_URL=http://embeddings:80
-      # Bundled web search, no API key. Takes precedence over Brave when set
-      # (see search_backend in services/chat-agent/web_tools.py).
+      # Bundled web search, the default engine. To use another one, set
+      # SEARCH_PROVIDER and its API key in .env (see .env.example).
       - SEARXNG_BASE_URL=http://searxng:8080
-      - BRAVE_SEARCH_API_KEY=${BRAVE_SEARCH_API_KEY:-}
     volumes:
       - chat-db:/data
     depends_on:
@@ -86,9 +85,9 @@ services:
       start_period: 60s   # first start downloads the model from Hugging Face Hub
     restart: unless-stopped
 
-  # searxng — self-hosted meta-search engine, the default web_search backend
+  # searxng — self-hosted meta-search engine, the default web_search engine
   # for the agent (see services/chat-agent/web_tools.py). No API key, no per-query cost,
-  # unlike Brave — fits an open-source project's "just works" bar better.
+  # unlike Exa or Brave — fits an open-source project's "just works" bar better.
   # The mounted settings.yml enables JSON output, which is off by default
   # (queries would otherwise 403) — see docker/searxng/settings.yml.
   searxng:

@@ -45,10 +45,11 @@ def _make_get_impl(down_urls=()):
     return get_impl
 
 
-def _settings(searxng_base_url="", brave_search_api_key=""):
+def _settings(search_provider="searxng", searxng_base_url="http://searxng-test:4", exa_api_key=""):
     return SimpleNamespace(
+        search_provider=search_provider,
         searxng_base_url=searxng_base_url,
-        brave_search_api_key=brave_search_api_key,
+        exa_api_key=exa_api_key,
         ollama_base_url="http://ollama-test:1",
         qdrant_url="http://qdrant-test:2",
         embeddings_base_url="http://embeddings-test:3",
@@ -57,7 +58,7 @@ def _settings(searxng_base_url="", brave_search_api_key=""):
 
 @pytest.fixture(autouse=True)
 def _search_settings(monkeypatch):
-    """No search backend configured, whatever the developer's own .env says."""
+    """The default search engine, whatever the developer's own .env says."""
     monkeypatch.setattr(web_tools, "settings", _settings())
 
 
@@ -133,12 +134,12 @@ async def test_docker_cli_missing_is_optional_failure():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("configured, down, status, detail", [
-    ({"searxng_base_url": "http://searxng-test:4"}, [], "ok", "SearXNG reachable"),
-    ({"searxng_base_url": "http://searxng-test:4"}, ["searxng-test"], "error", "unreachable"),
-    ({"brave_search_api_key": "k"}, [], "ok", "using brave"),
-    ({}, [], "ok", "using duckduckgo"),
+    ({}, [], "ok", "SearXNG reachable"),
+    ({}, ["searxng-test"], "error", "unreachable"),
+    ({"search_provider": "exa", "exa_api_key": "k"}, ["searxng-test"], "ok", "using Exa"),
+    ({"search_provider": "exa"}, [], "error", "Exa has no API key"),
 ])
-async def test_web_search_backend_is_reported_and_optional(monkeypatch, configured, down, status, detail):
+async def test_web_search_engine_is_reported_and_optional(monkeypatch, configured, down, status, detail):
     settings = _settings(**configured)
     monkeypatch.setattr(web_tools, "settings", settings)
     with (
