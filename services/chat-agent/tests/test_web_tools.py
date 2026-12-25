@@ -80,10 +80,10 @@ async def test_exa(engine):
 
 async def test_brave(engine):
     requests = engine(httpx.Response(200, json={"web": {"results": [
-        {"title": "T", "url": "https://x.test", "description": "D", "page_age": "2026-01-02T10:00:00"},
+        {"title": "T", "url": "https://x.test", "description": "<strong>It&#x27;s</strong> a List&lt;T&gt;", "page_age": "2026-01-02T10:00:00"},
     ]}}), "brave")
     assert await web_search("q", limit=3) == [
-        {"title": "T", "url": "https://x.test", "snippet": "D", "date": "2026-01-02"},
+        {"title": "T", "url": "https://x.test", "snippet": "It's a List<T>", "date": "2026-01-02"},
     ]
     assert requests[0].url.host == "api.search.brave.com"
     assert requests[0].url.params["count"] == "3"

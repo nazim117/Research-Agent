@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 # ─── Which URLs may be opened ─────────────────────────────────────────────────
 
@@ -66,11 +66,19 @@ _HIDDEN = [
 ]
 
 
-# <relative-time datetime="2026-12-22T10:00:00Z"> is how GitHub writes dates.
-# The browser fills in the text, so trafilatura sees an empty tag.
-_RELATIVE_TIME = re.compile(
-    r"<relative-time\b[^>]*?\bdatetime=[\"'](\d{4}-\d{2}-\d{2})[^>]*>.*?</relative-time>", re.IGNORECASE | re.DOTALL,
+# GitHub's release pages say "ana released this <relative-time datetime="...">"
+# and then link the tag as /owner/repo/tree/<tag>.  trafilatura drops both.
+_GITHUB_RELEASE = re.compile(
+    r"released this\s*<relative-time\b[^>]*?\bdatetime=\"(\d{4}-\d{2}-\d{2})"
+    r"(?:(?!<relative-time).)*?href=\"/[^/\"]+/[^/\"]+/tree/([^\"]+)\"",
+    re.DOTALL,
 )
+
+
+def _release_dates(body: str) -> str:
+    """ "Release dates: v1.2 (2026-07-13), ..." for a GitHub release page, else ""."""
+    dates = [f"{unquote(tag)} ({date})" for date, tag in _GITHUB_RELEASE.findall(body)]
+    return "Release dates: " + ", ".join(dates) if dates else ""
 
 
 def page_text(body: str, content_type: str) -> str:
@@ -83,9 +91,8 @@ def page_text(body: str, content_type: str) -> str:
         return body.strip()
     import trafilatura  # heavy import, only needed here
 
-    body = _RELATIVE_TIME.sub(r"<p>\1</p>", body)
-    text = trafilatura.extract(body, include_comments=False, prune_xpath=_HIDDEN)
-    return (text or "").strip()
+    text = (trafilatura.extract(body, include_comments=False, prune_xpath=_HIDDEN) or "").strip()
+    return f"{_release_dates(body)}\n{text}".strip()
 
 
 # ─── From text to passages ────────────────────────────────────────────────────
