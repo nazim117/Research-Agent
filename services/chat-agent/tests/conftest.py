@@ -110,8 +110,8 @@ def ollama_chat_model_up(ollama_up):
 def searxng_up():
     """Skip if SearXNG is not configured or not reachable."""
     from config import settings
-    if not settings.searxng_base_url:
-        pytest.skip("SEARXNG_BASE_URL is not set")
+    if settings.search_provider != "searxng":
+        pytest.skip(f"SEARCH_PROVIDER is {settings.search_provider}")
     if not _is_reachable(settings.searxng_base_url):
         pytest.skip(f"SearXNG not reachable at {settings.searxng_base_url}")
 

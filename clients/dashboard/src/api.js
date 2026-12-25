@@ -202,6 +202,9 @@ export async function testEmbeddingsConnection() {
   return { ok: embeddings.status === 'ok', message: embeddings.detail };
 }
 
+// Runs one real search with the saved engine; resolves to {ok, message}.
+export const testWebSearch = () => request('POST', '/config/web-search/test');
+
 // The env vars Settings may edit. Secret values are never returned in full —
 // only `configured` + a masked `hint` (see services/chat-agent/env_config.py).
 export async function listEnvVars() {
@@ -210,6 +213,7 @@ export async function listEnvVars() {
 
 // Write-only: the server never echoes the value back. `value` is the new
 // value to persist; secrets are forwarded and stored, never re-displayed.
+// Resolves to {ok, live}: live means no restart is needed.
 export async function updateEnvVar(key, value) {
   return request('PUT', `/config/env/${encodeURIComponent(key)}`, { value });
 }

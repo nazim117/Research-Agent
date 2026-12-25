@@ -4,6 +4,12 @@ import { IconLoader, IconRefresh } from '../../icons.jsx';
 import EnvVarRow from '../../shared/EnvVarRow.jsx';
 import { maskHint } from '../../shared/maskHint.js';
 import { LLM_PROVIDER_OPTIONS } from '../../shared/llmProviderPresets.js';
+import { SEARCH_ENGINES } from '../../shared/searchEngines.js';
+
+const OPTIONS = {
+  LLM_PROVIDER: LLM_PROVIDER_OPTIONS,
+  SEARCH_PROVIDER: SEARCH_ENGINES.map((e) => ({ value: e.id, label: e.label })),
+};
 
 export default function AdvancedTab({ onDirtyChange, setToast }) {
   const [envVars, setEnvVars] = useState(null);
@@ -35,7 +41,7 @@ export default function AdvancedTab({ onDirtyChange, setToast }) {
     setSavingKey(key);
     try {
       const value = edits[key];
-      await api.updateEnvVar(key, value);
+      const { live } = await api.updateEnvVar(key, value);
       setEnvVars((vars) =>
         vars.map((v) =>
           v.key === key
@@ -48,7 +54,7 @@ export default function AdvancedTab({ onDirtyChange, setToast }) {
         delete next[key];
         return next;
       });
-      setToast?.({ message: `${key} updated (not yet live — restart required).` });
+      setToast?.({ message: live ? `${key} updated.` : `${key} updated (not yet live — restart required).` });
     } catch (err) {
       setToast?.({ message: `Save failed: ${err.message}` });
     } finally {
@@ -60,7 +66,8 @@ export default function AdvancedTab({ onDirtyChange, setToast }) {
     <div className="settings-section">
       <div className="wizard-warning" data-testid="settings-advanced-banner">
         Changes here are written to your <code>.env</code> file immediately, but the
-        affected service needs a restart to pick them up. Secret values are never sent back
+        affected service needs a restart to pick them up, except for the web search
+        settings, which work right away. Secret values are never sent back
         to this page — only whether they're configured.
       </div>
 
@@ -82,7 +89,7 @@ export default function AdvancedTab({ onDirtyChange, setToast }) {
           onChange={handleChange}
           onSave={handleSave}
           saving={savingKey === v.key}
-          options={v.key === 'LLM_PROVIDER' ? LLM_PROVIDER_OPTIONS : undefined}
+          options={OPTIONS[v.key]}
         />
       ))}
     </div>

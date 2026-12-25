@@ -50,7 +50,7 @@ from fastapi import HTTPException
 
 from llm import LLMResult, TokenUsage
 from web_pages import UrlAllowlist, page_text, split_passages
-from web_tools import WebToolError
+from web_tools import WebToolError, dated_title
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -129,7 +129,7 @@ def web_search_tool(
             for r in results:
                 allowed.add(r.get("url", ""))
         return [
-            Source(r.get("url", ""), 0, f"{r.get('title', '')}\n{r.get('snippet', '')}".strip())
+            Source(r.get("url", ""), 0, f"{dated_title(r)}\n{r.get('snippet', '')}".strip())
             for r in results
         ]
 

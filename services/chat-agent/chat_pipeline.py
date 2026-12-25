@@ -25,7 +25,7 @@ from typing import Any
 
 from llm import LLMResult
 from rag import Chunk, Retriever
-from web_tools import WebToolError
+from web_tools import WebToolError, dated_title
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -56,7 +56,7 @@ class ChatContext:
     recent: list[dict]                  # last few {"role","content"} messages, oldest first
     memory_hits: list                   # vectors.Hit from the conversations collection
     doc_chunks: list[Chunk]             # rag.Chunk from the documents collection
-    web_results: list[dict] = field(default_factory=list)  # {"title","url","snippet"}
+    web_results: list[dict] = field(default_factory=list)  # {"title","url","snippet"}, maybe "date"
     web_search_requested: bool = False  # the user turned web search on for this turn
     web_search_error: str | None = None  # set when the search was requested but failed
     query_vec: list[float] = field(default_factory=list)   # embedding of the user message
@@ -239,7 +239,7 @@ def build_prompt(message: str, session_id: str, ctx: ChatContext) -> Prompt:
             ref=len(relevant_chunks) + i + 1,
             source=r["url"],
             chunk_index=0,
-            text=f"{r['title']}\n{r['snippet']}".strip(),
+            text=f"{dated_title(r)}\n{r['snippet']}".strip(),
         )
         for i, r in enumerate(web_results)
     ]
@@ -285,7 +285,7 @@ def build_prompt(message: str, session_id: str, ctx: ChatContext) -> Prompt:
     # Inject web search results, if the user asked for them.
     if web_results:
         web_lines = "\n\n".join(
-            f"[{len(relevant_chunks) + i + 1}] {r['title']} — {r['url']}\n{r['snippet']}"
+            f"[{len(relevant_chunks) + i + 1}] {dated_title(r)} — {r['url']}\n{r['snippet']}"
             for i, r in enumerate(web_results)
         )
         messages.append(
