@@ -109,6 +109,14 @@ ollama pull llama3                                         # only if LLM_PROVIDE
 
 CI lives in `.github/workflows/` (one workflow per component, plus CodeQL,
 secret scan, vuln scan, dependency review).
+Every workflow runs for both `dev` and `main`; a new one should too.
+
+### Branches
+
+Branch from `dev` and open pull requests against `dev`. `main` holds only
+features Nazim has tested: `dev` is merged into `main` when Nazim asks for it,
+never as part of a feature. `main` is still GitHub's default branch, so set the
+base to `dev` explicitly when opening a pull request.
 
 ## Architecture
 

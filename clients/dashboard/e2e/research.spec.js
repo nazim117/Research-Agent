@@ -28,7 +28,8 @@ test.describe('research mode', () => {
     await page.getByTestId('chat-input').press('Enter');
 
     const message = page.getByTestId('chat-message').last();
-    await expect(message).toContainText('The launch is planned for March [1].');
+    // The [1] marker is shown as a button labelled 1.
+    await expect(message).toContainText('The launch is planned for March 1.');
     expect(streamed).toBe(true);
 
     // Once answered, the trace folds into a one-line summary.
