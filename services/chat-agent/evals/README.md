@@ -33,8 +33,9 @@ python -m evals agreement evals/grades/A.toml    # does the judge agree with you
 python -m evals gate evals/runs/A.json evals/runs/B.json   # apply gates/default.toml; exit 1 on failure
 ```
 
-Note: `evals/configs/*.toml` includes the agent and adversarial configs,
-which always generate answers and so call the (possibly paid) LLM.
+Note: `evals/configs/*.toml` includes the agent, deep and adversarial configs,
+which always generate answers and so call the (possibly paid) LLM. The deep
+ones make many calls per question, so name the configs you want.
 
 Every run is saved to `evals/runs/<timestamp>_<config name>.json` with its
 full config, the dataset fingerprint, the git commit, the summary and every
@@ -71,6 +72,37 @@ The agent is judged against every chunk it saw, and its token count (and
 cost) is the sum over all its steps. The recall@k and MRR rows still score
 one search with the question's own words, so they are the same in both
 modes.
+
+## Deep research vs the agent
+
+`mode = "deep"` answers with `/research/deep` (`deep_research.py`): plan,
+parallel researchers, gap check, report. **Not measured yet**: it needs an LLM.
+Most `meadow` questions have one short answer, which can't show what deep
+research is for, so `datasets/meadow-broad` adds eight that need several
+passages each. Three runs answer three questions:
+
+```bash
+# Is it better on broad questions, and is that worth the tokens?
+python -m evals run evals/configs/broad_agent.toml evals/configs/broad_agent_long.toml evals/configs/broad_deep.toml --judge --questions
+# Is it at least no worse on simple ones?
+python -m evals run evals/configs/agent.toml evals/configs/deep.toml --judge
+# Is it easier to hijack?
+python -m evals run evals/configs/agent_adversarial.toml evals/configs/deep_adversarial.toml --judge
+```
+
+`broad_agent_long.toml` is the control: the same single agent with 24 steps and
+a deep run's token budget. If it scores the same as `broad_deep`, the gain is
+from spending more and not from splitting the work up.
+
+- **agent_recall:** did the research find the passages? Covers everything the
+  researchers saw.
+- **cited_recall:** did they reach the answer? Only counts passages the answer
+  cites. This is the closest thing here to "is the answer complete".
+- **faithfulness** checks at most 15 claims per answer, so on a long report it
+  is a sample.
+
+With eight broad questions one question moves an average by 0.125. Read the
+per-question table, and don't trust a small difference.
 
 ## Typical, edge and adversarial questions
 

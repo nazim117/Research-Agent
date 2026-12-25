@@ -63,6 +63,7 @@ python -m evals check                                   # validate the labeled d
 python -m evals run evals/configs/*.toml --questions    # retrieval-only runs, compared
 python -m evals run evals/configs/baseline.toml --judge # + answers and faithfulness
 python -m evals run evals/configs/baseline.toml evals/configs/agent.toml --judge  # agent vs plain RAG
+python -m evals run evals/configs/broad_{agent,agent_long,deep}.toml --judge --questions  # deep research vs agent
 python -m evals compare evals/runs/A.json evals/runs/B.json
 python -m evals run evals/configs/adversarial.toml evals/configs/agent_adversarial.toml --judge  # prompt injection
 python -m evals grade evals/runs/A.json && python -m evals agreement evals/grades/A.toml  # judge vs human
@@ -191,6 +192,22 @@ stateless: it reads no history and saves nothing. Tools are passed into
 `run_agent`, so the eval harness runs the same loop on its own throwaway
 project (`mode = "agent"` in an eval config).
 
+### Deep research: `POST /research/deep` (`deep_research.py`)
+
+For broad questions. One LLM call plans up to `DEEP_RESEARCH_MAX_QUESTIONS`
+sub-questions after seeing what the project's documents say, each gets its own
+`agent.run_agent` loop in parallel, a gap check asks follow-ups for the next
+round, and one call writes a report from the passages the researchers cited.
+Rules that live in code: `_Budget` (every LLM call goes through its `call`,
+which also caps parallel calls; `share` splits what is left between
+researchers and keeps some for the report), `merge_findings` (one citation
+numbering across researchers) and `uncited_blocks` (paragraphs without a valid
+`[N]` get one correction, then are returned in `uncited`). Build the tools from
+the user's own message, never from a planned sub-question, or a URL the model
+wrote gets onto the allowlist. A request may lower the `DEEP_RESEARCH_*`
+budgets, not raise them. Nothing is saved, and there is no progress stream or
+dashboard screen yet. Eval mode: `mode = "deep"`.
+
 `tests/test_chat_golden.py` snapshots the exact prompt, response and I/O call
 order of one rich turn (`tests/fixtures/chat_golden.json`). If you change
 `/chat` behaviour on purpose, rerun it with `UPDATE_GOLDEN=1` and review the
@@ -217,7 +234,8 @@ snapshot diff. The fixture is force-added because `.gitignore` ignores
 `projects.py`, `memory.py` (conversation history), `vectors.py` (Qdrant wrapper
 + project filtering), `embeddings.py`, `rag.py` (chunk/ingest/retrieve, plus
 the swappable `Chunker` / `Retriever` protocols), `chat_pipeline.py` (the
-`/chat` steps above), `agent.py` (the `/research` loop), `web_tools.py`
+`/chat` steps above), `agent.py` (the `/research` loop), `deep_research.py`
+(`/research/deep`), `web_tools.py`
 (`web_search`, `web_fetch`), `fetch_guard.py` (public addresses only),
 `web_pages.py` (`read_page` helpers), `llm.py` (provider
 dispatch, plus the `LLM_MAX_TOKENS` / `LLM_TIMEOUT_S` limits), `transcript.py`, `flashcards.py`,

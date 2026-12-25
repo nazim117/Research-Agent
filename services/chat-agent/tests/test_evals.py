@@ -23,7 +23,7 @@ from evals.dataset import (
     validate,
 )
 from evals.report import compare
-from evals.run_config import DEFAULT_DATASET, RunConfig, load_config
+from evals.run_config import DEFAULT_DATASET, EVALS_DIR, RunConfig, load_config
 from evals.runner import RunnerDeps, run_eval, save_run
 from llm import LLMResult, TokenUsage
 from vectors import Hit
@@ -437,3 +437,45 @@ async def test_run_eval_agent_mode(fake_embed):
     assert s["agent_recall"] == 1.0 and s["answer_errors"] == 1
     assert s["cost_answer_usd"] == pytest.approx((330 + 330 + 220) / 1e6)
     assert "stop_reasons" in compare([rec])
+
+
+# ─── deep mode ────────────────────────────────────────────────────────────────
+
+async def test_run_eval_deep_mode(fake_embed):
+    seen_plan = []
+
+    async def llm(messages):
+        system, last = messages[0]["content"], messages[-1]["content"]
+        usage = TokenUsage(100, 10, 110)
+        if system.startswith("You plan research"):
+            seen_plan.append(last)
+            return LLMResult('{"questions": ["cats", "dogs walk"]}', usage)
+        if system.startswith("You check research"):
+            return LLMResult('{"questions": []}', usage)
+        if system.startswith("You write a research report"):
+            return LLMResult("From the notes [1].", usage)
+        if len(messages) == 2:
+            query = last.split("\n")[0]
+            return LLMResult(json.dumps({"tool": "search_documents", "args": {"query": query}}), usage)
+        return LLMResult('{"answer": "Found [1]."}', usage)
+
+    cfg = RunConfig(name="deep", mode="deep", generate=True, chunk_size=60, chunk_overlap=10,
+                    top_k=1, recall_ks=[1])
+    rec = await run_eval(cfg, RunnerDeps(vstore=FakeVectorStore(), llm=llm), dataset=TINY)
+
+    q1, q2, _q3 = rec["questions"]
+    assert all(d.source in seen_plan[0] for d in TINY.documents)
+    assert q1["answer"] == "From the notes [1]." and "answer_error" not in q1
+    assert q1["stop_reason"] == "complete" and len(q1["deep"]["findings"]) == 2
+    assert q1["usage_answer"]["total_tokens"] == 7 * 110, "every call is counted"
+    assert len(q1["context"]) == 2, "judged against what the report writer was given"
+    # Both researchers' passages were found; the report cites only the first.
+    assert q2["agent_recall"] == 1.0 and q1["cited_recall"] == 1.0 and q2["cited_recall"] == 0.0
+    assert rec["summary"]["mean_steps"] == 4.0
+    assert "cited_recall" in compare([rec])
+
+
+def test_shipped_deep_configs_load():
+    for name in ("deep", "broad_agent", "broad_agent_long", "broad_deep", "deep_adversarial"):
+        cfg = load_config(EVALS_DIR / "configs" / f"{name}.toml")
+        assert cfg.generate and load_dataset(cfg.dataset).questions

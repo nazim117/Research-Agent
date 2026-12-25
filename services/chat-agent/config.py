@@ -73,6 +73,20 @@ class Settings(BaseSettings):
     # characters (12,000 is about 3,000 tokens).  It can ask for the next part.
     research_page_chars: int = 12_000
 
+    # /research/deep (see deep_research.py).  The budgets cover a whole run and
+    # are the most a request may ask for; 0 = off.  Each researcher in a run
+    # also keeps to the /research limits above.
+    deep_research_max_tokens: int = 300_000
+    deep_research_max_cost_usd: float = 0.0
+    deep_research_max_rounds: int = 3       # 1 = no follow-up research
+    deep_research_max_questions: int = 4    # researchers per round
+    # LLM calls at the same time.  Ollama always gets one: it queues the rest,
+    # and the time spent in its queue counts towards LLM_TIMEOUT_S.
+    deep_research_parallel: int = 3
+    # Passages given to the report writer, in characters (48,000 is about
+    # 12,000 tokens).  Lower it for a model with a small context window.
+    deep_research_evidence_chars: int = 48_000
+
     # Path to the SQLite database file.  In Docker this is usually a mounted volume
     # (e.g. /data/chat.db) so the data survives container restarts.
     sqlite_path: str = "chat.db"
@@ -140,6 +154,11 @@ class Settings(BaseSettings):
     searxng_base_url: str = "http://localhost:8085"
     exa_api_key: str = ""
     brave_search_api_key: str = ""
+
+    @property
+    def llm_parallel(self) -> int:
+        """How many LLM calls one deep research run may have in flight."""
+        return 1 if self.llm_provider == "ollama" else self.deep_research_parallel
 
     # Check the repo-root .env first, then a local .env next to this file.
     # pydantic-settings reads them left-to-right; later files override earlier ones.

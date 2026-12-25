@@ -211,6 +211,8 @@ The active API is served by `services/chat-agent/main.py`.
 | GET | `/projects/{project_id}/briefing` | Generate a project briefing |
 | GET | `/projects/{project_id}/sources` | List ingested sources |
 | POST | `/chat` | Chat with project memory and RAG |
+| POST | `/research` | One agent searches step by step, then answers |
+| POST | `/research/deep` | Plans, researches the parts in parallel, checks for gaps and writes a cited report. Takes minutes |
 | GET | `/memory/search` | Debug semantic conversation memory search |
 
 ## Configuration

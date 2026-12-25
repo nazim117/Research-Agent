@@ -48,6 +48,7 @@ from starlette.responses import Response as StarletteResponse
 import agent
 import briefing
 import chat_pipeline
+import deep_research
 import env_config
 import rag
 import standup
@@ -266,6 +267,39 @@ class ResearchResponse(BaseModel):
     stop_reason: str  # answered | max_steps | budget | llm_error
     citations: list[Citation]
     steps: list[ResearchStep]  # the trace: what the agent did at each step
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    cost_usd: float | None  # null when LLM prices are not configured
+
+
+class DeepResearchRequest(BaseModel):
+    project_id: str
+    message: str
+    web_search: bool = False  # offer the researchers web_search and read_page
+    # The budget for this run.  Leave out for the DEEP_RESEARCH_* setting, which
+    # is also the most a request can ask for.
+    max_tokens: int | None = Field(default=None, ge=10_000)
+    max_cost_usd: float | None = Field(default=None, gt=0)
+    max_rounds: int | None = Field(default=None, ge=1)
+
+
+class DeepResearchFinding(BaseModel):
+    question: str
+    why: str  # why it was asked: the plan's reason, or the gap it fills
+    round: int  # 1 = from the plan, 2 and up = follow-up
+    answer: str  # "" when the researcher stopped without one (see error)
+    error: str | None
+    steps: list[ResearchStep]
+
+
+class DeepResearchResponse(BaseModel):
+    report: str  # Markdown; "" when stop_reason is "failed"
+    stop_reason: str  # complete | max_rounds | budget | llm_error | failed
+    citations: list[Citation]  # for the [N] in the report and in the findings
+    findings: list[DeepResearchFinding]
+    uncited: list[str]  # parts of the report that cite no source
+    warnings: list[str]
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
@@ -1046,15 +1080,97 @@ async def post_research(req: ResearchRequest) -> ResearchResponse:
             Citation(ref=c.ref, source=c.source, chunk_index=c.chunk_index, text=c.text)
             for c in result.citations
         ],
-        steps=[
-            ResearchStep(
-                step=s.step, thought=s.thought, tool=s.tool, args=s.args,
-                observation=s.observation, error=s.error,
-                prompt_tokens=s.usage.prompt_tokens,
-                completion_tokens=s.usage.completion_tokens,
-            )
-            for s in result.steps
+        steps=_research_steps(result.steps),
+        prompt_tokens=result.usage.prompt_tokens,
+        completion_tokens=result.usage.completion_tokens,
+        total_tokens=result.usage.total_tokens,
+        cost_usd=result.cost_usd,
+    )
+
+
+def _research_steps(steps: list[agent.AgentStep]) -> list[ResearchStep]:
+    return [
+        ResearchStep(
+            step=s.step, thought=s.thought, tool=s.tool, args=s.args,
+            observation=s.observation, error=s.error,
+            prompt_tokens=s.usage.prompt_tokens,
+            completion_tokens=s.usage.completion_tokens,
+        )
+        for s in steps
+    ]
+
+
+def _budget(requested: float | None, setting: float) -> float:
+    """A request can lower a budget but not raise it.  A setting of 0 is no limit."""
+    if requested is None:
+        return setting
+    return min(requested, setting) if setting else requested
+
+
+@app.post("/research/deep", response_model=DeepResearchResponse)
+async def post_deep_research(req: DeepResearchRequest) -> DeepResearchResponse:
+    """Research a broad question and write a cited report (deep_research.py):
+    plan, research the parts in parallel, check for gaps, write.
+
+    Takes minutes rather than seconds, and answers only when it is done.
+    Stateless, like /research: it saves nothing.
+    """
+    await _require_project(req.project_id)
+
+    researcher = agent.AgentLimits(
+        max_steps=settings.research_max_steps,
+        max_tokens=settings.research_max_tokens,
+        input_price_per_million=settings.llm_input_price_per_million,
+        output_price_per_million=settings.llm_output_price_per_million,
+    )
+    if req.max_cost_usd is not None and not researcher.prices_known:
+        # Ignoring it would mean spending without the limit the user asked for.
+        raise HTTPException(
+            400,
+            "max_cost_usd needs LLM_INPUT_PRICE_PER_MILLION and LLM_OUTPUT_PRICE_PER_MILLION "
+            "to be set.  Use max_tokens instead.",
+        )
+    limits = deep_research.DeepLimits(
+        max_questions=settings.deep_research_max_questions,
+        max_rounds=min(req.max_rounds or settings.deep_research_max_rounds, settings.deep_research_max_rounds),
+        max_tokens=int(_budget(req.max_tokens, settings.deep_research_max_tokens)),
+        max_cost_usd=_budget(req.max_cost_usd, settings.deep_research_max_cost_usd),
+        parallel=settings.llm_parallel,
+        evidence_chars=settings.deep_research_evidence_chars,
+        agent=researcher,
+    )
+    # Built from the user's own message: it decides which URLs may be opened.
+    tools = agent.production_tools(
+        _chat_deps(), req.project_id, web=req.web_search,
+        question=req.message, page_chars=settings.research_page_chars,
+    )
+    enabled_map = await document_state_store.get_enabled_map(req.project_id)
+    sources = [
+        s.source for s in await rag.list_sources(req.project_id, vstore, enabled_map=enabled_map) if s.enabled
+    ]
+    result = await deep_research.run_deep_research(req.message, tools, chat_with_usage, limits, sources)
+
+    logger.info(
+        "deep research[%s]: stop=%s findings=%d tokens=%d cost=%s",
+        req.project_id, result.stop_reason, len(result.findings),
+        result.usage.total_tokens, result.cost_usd,
+    )
+    return DeepResearchResponse(
+        report=result.report,
+        stop_reason=result.stop_reason,
+        citations=[
+            Citation(ref=c.ref, source=c.source, chunk_index=c.chunk_index, text=c.text)
+            for c in result.citations
         ],
+        findings=[
+            DeepResearchFinding(
+                question=f.question, why=f.why, round=f.round, answer=f.answer,
+                error=f.error, steps=_research_steps(f.steps),
+            )
+            for f in result.findings
+        ],
+        uncited=result.uncited,
+        warnings=result.warnings,
         prompt_tokens=result.usage.prompt_tokens,
         completion_tokens=result.usage.completion_tokens,
         total_tokens=result.usage.total_tokens,

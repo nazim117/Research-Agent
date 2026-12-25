@@ -1,0 +1,14 @@
+# /research/deep (deep_research.py) on the same questions, chunking and
+# per-search top_k as agent.toml.  Most of these questions have one short
+# answer, so expect deep research to cost more here without scoring higher:
+# this run checks that it isn't WORSE on simple questions.  The comparison it
+# is built for is broad_agent.toml against broad_deep.toml.
+mode = "deep"
+chunk_size = 500
+chunk_overlap = 50
+top_k = 3
+agent_max_steps = 6
+agent_max_tokens = 60000
+deep_max_questions = 4
+deep_max_rounds = 3
+deep_max_tokens = 300000

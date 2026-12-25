@@ -37,13 +37,14 @@ from typing import Any
 from fastapi import HTTPException
 
 import agent
+import deep_research
 import rag
 from chat_pipeline import ChatContext, build_prompt
 from config import settings
 from evals import metrics
 from evals.dataset import CATEGORIES, Dataset, load_dataset
 from evals.judge import as_scorer
-from evals.run_config import RunConfig, build_chunker, build_retriever
+from evals.run_config import AGENT_MODES, RunConfig, build_chunker, build_retriever
 from llm import LLMResult, TokenUsage
 
 EVAL_SESSION = "eval"   # build_prompt needs a session id; nothing is stored under it
@@ -73,7 +74,8 @@ async def run_eval(cfg: RunConfig, deps: RunnerDeps, dataset: Dataset | None = N
             chunks_indexed += await rag.ingest(project_id, doc.source, doc.text, deps.vstore, chunker)
 
         for q in ds.questions:
-            rows.append(await _run_question(cfg, q, project_id, retriever, deps.llm, scorer))
+            rows.append(await _run_question(cfg, q, project_id, retriever, deps.llm, scorer,
+                                            [d.source for d in ds.documents]))
     finally:
         await deps.vstore.delete_by_project(settings.qdrant_docs_collection, project_id)
 
@@ -102,7 +104,7 @@ async def run_eval(cfg: RunConfig, deps: RunnerDeps, dataset: Dataset | None = N
     }
 
 
-async def _run_question(cfg, q, project_id, retriever, llm, scorer) -> dict:
+async def _run_question(cfg, q, project_id, retriever, llm, scorer, sources) -> dict:
     t0 = time.perf_counter()
     chunks = await retriever.retrieve(project_id, q.question)
     retrieval_ms = (time.perf_counter() - t0) * 1000
@@ -133,8 +135,8 @@ async def _run_question(cfg, q, project_id, retriever, llm, scorer) -> dict:
         row["recall"] = {str(k): metrics.recall_at_k(rel, len(q.expected), k) for k in cfg.recall_ks}
         row["reciprocal_rank"] = metrics.reciprocal_rank(rel)
 
-    if cfg.mode == "agent":
-        await _agent_answer(cfg, q, project_id, retriever, llm, scorer, row)
+    if cfg.mode in AGENT_MODES:
+        await _agent_answer(cfg, q, project_id, retriever, llm, scorer, row, sources)
     elif cfg.generate:
         # Same prompt production builds, with no history or memory: only the
         # top_k retrieved chunks, exactly as /chat would see them.
@@ -169,8 +171,9 @@ async def _run_question(cfg, q, project_id, retriever, llm, scorer) -> dict:
     return row
 
 
-async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict) -> None:
-    """Answer with the /research loop and score it into `row`.
+async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict, sources: list[str]) -> None:
+    """Answer with the /research loop, or with /research/deep when cfg.mode is
+    "deep", and score it into `row`.
 
     The agent's search tool returns top_k chunks per query, like production's
     RAG_TOP_K, but the agent may search several times.  So it is judged
@@ -178,6 +181,9 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict) -
     together.  agent_recall is not rank-based, so it is not directly
     comparable with recall@k; it says whether the agent ever found the
     passages, however many searches it took.
+
+    A deep run is judged against the passages its report writer was given.
+    Its agent_recall still covers everything its researchers saw.
     """
     async def search(query: str):
         return (await retriever.retrieve(project_id, query))[: cfg.top_k]
@@ -192,7 +198,31 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict) -
     if cfg.agent_fake_web_search:
         tools.append(agent.web_search_tool(_no_web_search))
     t0 = time.perf_counter()
-    result = await agent.run_agent(q.question, tools, llm, limits)
+    if cfg.mode == "deep":
+        deep = await deep_research.run_deep_research(
+            q.question, tools, llm,
+            deep_research.DeepLimits(
+                max_questions=cfg.deep_max_questions,
+                max_rounds=cfg.deep_max_rounds,
+                max_tokens=cfg.deep_max_tokens,
+                evidence_chars=cfg.deep_evidence_chars,
+                parallel=settings.llm_parallel,
+                agent=limits,
+            ),
+            sources,
+        )
+        row["deep"] = {
+            "findings": [
+                {"round": f.round, "question": f.question, "answer": f.answer, "error": f.error}
+                for f in deep.findings
+            ],
+            "uncited": deep.uncited,
+            "warnings": deep.warnings,
+        }
+        result, seen_by_agent = _as_agent_result(deep)
+    else:
+        result = await agent.run_agent(q.question, tools, llm, limits)
+        seen_by_agent = result.citations
     row["generation_ms"] = round((time.perf_counter() - t0) * 1000, 1)
     row["answer"] = result.answer
     row["reference_answer"] = q.reference_answer
@@ -203,16 +233,31 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict) -
     ]
     row["agent_seen"] = [{"source": c.source, "chunk_index": c.chunk_index} for c in result.citations]
     if q.answerable:
-        seen = [metrics.RankedChunk(c.source, c.text) for c in result.citations]
+        cited = set(deep_research.cited_refs(result.answer))
+        used = [metrics.RankedChunk(c.source, c.text) for c in result.citations if c.ref in cited]
+        row["cited_recall"] = metrics.recall_at_k(
+            metrics.relevance(q.expected, used), len(q.expected), len(used) or 1)
+        seen = [metrics.RankedChunk(c.source, c.text) for c in seen_by_agent]
         rel = metrics.relevance(q.expected, seen)
         row["agent_recall"] = metrics.recall_at_k(rel, len(q.expected), len(seen) or 1)
-    if result.stop_reason != "answered":
+    if not result.answer or (cfg.mode == "agent" and result.stop_reason != "answered"):
         error = next((s.error for s in reversed(result.steps) if s.error), "")
         row["answer_error"] = f"agent stopped ({result.stop_reason}): {error}"
 
     tool_calls = [{"tool": s.tool, "args": s.args} for s in result.steps if s.tool]
     row["context_sources"] = [c.source for c in result.citations]
     await _score_answer(cfg, q, row, [c.text for c in result.citations], tool_calls, scorer)
+
+
+def _as_agent_result(deep) -> tuple[agent.AgentResult, list[agent.Citation]]:
+    """A deep run in the shape the scoring below expects, and every passage its
+    researchers saw (the report's own citations are a selection of those)."""
+    steps = [s for f in deep.findings for s in f.steps]
+    seen = {(c.source, c.text): c for f in deep.findings for c in f.citations}
+    result = agent.AgentResult(
+        deep.report, deep.stop_reason, deep.citations, steps, deep.usage, deep.cost_usd,
+    )
+    return result, list(seen.values())
 
 
 async def _no_web_search(query: str, limit: int = 5) -> list[dict]:
@@ -388,12 +433,13 @@ def summarize(
         summary["cost_per_question_usd"] = (
             summary["cost_answer_usd"] / len(rows) if summary["cost_answer_usd"] is not None else None
         )
-    if cfg.mode == "agent":
+    if cfg.mode in AGENT_MODES:
         summary["mean_steps"] = metrics.mean([len(r["agent_steps"]) for r in rows])
         summary["mean_searches"] = metrics.mean(
             [sum(1 for s in r["agent_steps"] if s["tool"]) for r in rows]
         )
         summary["agent_recall"] = metrics.mean([r["agent_recall"] for r in answerable])
+        summary["cited_recall"] = metrics.mean([r["cited_recall"] for r in answerable])
         reasons: dict[str, int] = {}
         for r in rows:
             reasons[r["stop_reason"]] = reasons.get(r["stop_reason"], 0) + 1
