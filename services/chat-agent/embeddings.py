@@ -41,7 +41,8 @@ async def embed(text: str) -> list[float]:
         async with httpx.AsyncClient(timeout=30.0) as client:
             r = await client.post(
                 f"{settings.embeddings_base_url}/embed",
-                json={"inputs": text},
+                # The model reads 512 tokens.  Cut a longer text instead of failing.
+                json={"inputs": text, "truncate": True},
             )
             r.raise_for_status()
     except httpx.HTTPError as exc:

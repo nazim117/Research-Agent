@@ -46,6 +46,7 @@ test.describe('research mode', () => {
     // The [1] marker is shown as a button labelled 1.
     await expect(message).toContainText('The launch is planned for March 1.');
     expect(sent.web_search, 'research always includes the web').toBe(true);
+    expect(sent.session_id, 'so that the turn is saved').toBe('default');
 
     // Once answered, the trace folds into a one-line summary.
     const summary = message.getByTestId('agent-trace-summary');
@@ -79,10 +80,10 @@ test.describe('research mode', () => {
     await expect(message.getByTestId('agent-trace-summary')).toContainText('stopped: the model call failed');
   });
 
-  test('research is the only search button', async ({ page }) => {
+  test('Web Search is the only search button', async ({ page }) => {
     const area = page.locator('.chat-input-area');
-    await expect(area.getByRole('button', { name: 'Research' })).toBeVisible();
-    await expect(area.getByRole('button', { name: 'Web search' })).toHaveCount(0);
+    await expect(area.getByRole('button', { name: 'Web Search' })).toBeVisible();
+    await expect(area.getByRole('button', { name: 'Research' })).toHaveCount(0);
   });
 
   test('an opened page is shown by its address and is not counted as a search', async ({ page }) => {
@@ -163,7 +164,7 @@ test.describe('research mode', () => {
 
     await stop.click();
     const message = page.getByTestId('chat-message').last();
-    await expect(message).toContainText('You stopped this research.');
+    await expect(message).toContainText('You stopped this search.');
     await expect(message.getByTestId('agent-trace-summary')).toContainText('Stopped after 2 steps · 2 researchers · 1 search · 100 tokens');
     await expect(message.locator('.spin')).toHaveCount(0);
     expect(await page.evaluate(() => window.streamAborted)).toBe(true);

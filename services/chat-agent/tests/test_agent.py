@@ -513,3 +513,36 @@ async def test_chat_stream_sends_steps_then_the_reply():
     assert events[-1]["reply"] == "March [1]." and events[-1]["total_tokens"] == 120
     assert events[-1]["citations"][0]["source"] == "plan.md"
     assert store.append.await_count == 2
+
+
+@pytest.mark.parametrize("path", ["/research", "/research/stream"])
+@pytest.mark.parametrize("body, reply, embed_fails, saved", [
+    ({"session_id": "s1"}, "March [1].", False, ["user", "assistant"]),
+    ({}, "March [1].", False, []),
+    ({"session_id": "s1"}, "", False, []),                               # no answer, nothing to keep
+    ({"session_id": "s1"}, "March [1].", True, ["user", "assistant"]),   # still shown, and still answered
+])
+async def test_research_saves_the_turn_to_its_conversation(path, body, reply, embed_fails, saved):
+    from httpx import ASGITransport, AsyncClient
+
+    import main
+
+    with (
+        patch("main._require_project", new_callable=AsyncMock),
+        patch("main.embed", new_callable=AsyncMock, return_value=[0.0],
+              side_effect=RuntimeError("down") if embed_fails else None),
+        patch("main.store", new_callable=AsyncMock) as store,
+        patch("main.vstore", new_callable=AsyncMock) as vstore,
+        patch("main.rag.retrieve", new_callable=AsyncMock, return_value=[Chunk(0.9, "plan.md", 0, "In March.")]),
+        patch("main.document_state_store.get_disabled_sources", new_callable=AsyncMock, return_value=set()),
+        patch("main.chat_with_usage", side_effect=scripted(tool_call("launch"), answer(reply))),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://test") as client:
+            resp = await client.post(path, json={"project_id": "p1", "message": QUESTION, **body})
+
+    assert json.loads(resp.text.splitlines()[-1])["answer"] == reply
+    calls = store.append.await_args_list
+    assert [c.args[:3] for c in calls] == [("p1", "s1", role) for role in saved]
+    if saved:
+        assert calls[1].args[3] == reply and calls[1].kwargs["citations"][0]["text"] == "In March."
+    assert vstore.upsert.await_count == (0 if embed_fails else len(saved))

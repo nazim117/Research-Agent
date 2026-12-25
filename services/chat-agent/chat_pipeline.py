@@ -487,35 +487,29 @@ async def save(
     project_id: str,
     session_id: str,
     message: str,
-    query_vec: list[float],
+    query_vec: list[float] | None,   # None = not embedded yet
     reply: str,
     citations: list[PromptCitation],
 ) -> None:
     """Persist the turn to conversation memory (SQLite + Qdrant).  Citations go
     to SQLite only, so a reloaded conversation can still show its passages.
 
-    The ONLY place the pipeline writes memory.  Runs after the LLM call, so a
-    failed LLM call leaves no half-saved turn behind.
+    The ONLY place that writes a turn; /research uses it too.  Runs after the
+    LLM call, so a failed LLM call leaves no half-saved turn behind.  SQLite
+    first: if the vectors fail, the conversation still shows the turn.
     """
     await deps.store.append(project_id, session_id, "user", message)
-    await deps.vstore.upsert(
-        deps.memory_collection,
-        project_id=project_id,
-        vector=query_vec,
-        payload={"session_id": session_id, "role": "user", "content": message},
-    )
-
     await deps.store.append(
         project_id, session_id, "assistant", reply,
         citations=[asdict(c) for c in citations],
     )
-    reply_vec = await deps.embed(reply)
-    await deps.vstore.upsert(
-        deps.memory_collection,
-        project_id=project_id,
-        vector=reply_vec,
-        payload={"session_id": session_id, "role": "assistant", "content": reply},
-    )
+    for role, content, vector in (("user", message, query_vec), ("assistant", reply, None)):
+        await deps.vstore.upsert(
+            deps.memory_collection,
+            project_id=project_id,
+            vector=vector or await deps.embed(content),
+            payload={"session_id": session_id, "role": role, "content": content},
+        )
 
 
 # ─── The whole turn ───────────────────────────────────────────────────────────

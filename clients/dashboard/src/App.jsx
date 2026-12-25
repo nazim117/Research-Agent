@@ -626,8 +626,8 @@ function ChatPane({ projectId }) {
   }, [messages]);
 
   // An assistant message that fills in as the agent streams its steps, then
-  // gets the answer.  Chat turns are saved by the server.  Research turns are
-  // not (the /research endpoint is stateless), so they are gone after a reload.
+  // gets the answer.  The server saves the question and the answer, but not the
+  // steps, and nothing of a run that was stopped.
   async function send() {
     const text = input.trim();
     if (!text || running || !projectId) return;
@@ -645,7 +645,7 @@ function ChatPane({ projectId }) {
     const onEvent = event => update(m => ({ ...m, steps: applyAgentEvent(m.steps, event) }));
     try {
       const done = research
-        ? await api.researchStream(projectId, text, onEvent, controller.signal)
+        ? await api.researchStream(projectId, CHAT_SESSION_ID, text, onEvent, controller.signal)
         : await api.chatStream(projectId, CHAT_SESSION_ID, text, onEvent, controller.signal);
       update(m => ({
         ...m,
@@ -660,7 +660,7 @@ function ChatPane({ projectId }) {
         ...m,
         running: false,
         steps: haltSteps(m.steps),
-        content: stopped ? `You stopped this ${research ? 'research' : 'answer'}.` : `⚠ Error: ${err.message}`,
+        content: stopped ? `You stopped this ${research ? 'search' : 'answer'}.` : `⚠ Error: ${err.message}`,
         stats: stopped && {
           stop_reason: 'user',
           // What the finished steps used.  A call that was cut off isn't in it.
@@ -721,11 +721,11 @@ function ChatPane({ projectId }) {
           onClick={() => setResearchEnabled(v => !v)}
           aria-pressed={researchEnabled}
           title={researchEnabled
-            ? 'Research is on: an agent searches your documents and the web before it answers'
-            : 'Research is off: answers come from your documents only'}
+            ? 'Web Search is on: an agent searches your documents and the web before it answers'
+            : 'Web Search is off: answers come from your documents only'}
           data-testid="chat-research-toggle"
         >
-          <IconSparkles /> Research
+          <IconGlobe /> Web Search
         </button>
         <textarea
           className="chat-textarea"
