@@ -365,6 +365,15 @@ cd clients/dashboard
 npm run lint
 ```
 
+## Branches
+
+- `dev` collects new work. Branch from it and open pull requests against it.
+- `main` holds only features that have been tested by hand. `dev` is merged
+  into `main` once its features have been tried out.
+
+CI runs for both branches. `main` is GitHub's default branch, so choose `dev`
+as the base when you open a pull request.
+
 ## Known Implementation Notes
 
 - `clients/dashboard/vite.config.js` proxies `/api` to `localhost:8080` for
