@@ -4,7 +4,7 @@ import { CitedMarkdown, CitationList, PassageDialog } from './Citations.jsx';
 import {
   IconX, IconSettings, IconRefresh, IconUpload, IconLoader,
   IconSearch, IconBook, IconBot, IconClipboard, IconSun, IconCheck, IconAlert,
-  IconTrash, IconChevronLeft, IconChevronRight, IconGlobe, IconSparkles,
+  IconTrash, IconChevronLeft, IconChevronRight, IconGlobe, IconSparkles, IconStop,
 } from './icons.jsx';
 import SetupWizard, { STATUS_KEY as WIZARD_STATUS_KEY } from './wizard/SetupWizard.jsx';
 import SettingsPage from './settings/SettingsPage.jsx';
@@ -435,11 +435,29 @@ const CHAT_SESSION_ID = 'default';
 // shows its thinking and tool calls: each step's thought, the tool it called
 // with its query, and (on click) what the tool returned.  Expanded while the
 // agent works; folds into a one-line summary once the answer is in.
+//
+// For a question with many parts the agent can send out researchers, one per
+// part (tool research_parts).  That step then has `parts`, each with a
+// question and steps of its own.
 
-const TOOL_ICONS = { search_documents: IconSearch, web_search: IconGlobe, read_page: IconGlobe };
+const TOOL_ICONS = { search_documents: IconSearch, web_search: IconGlobe, read_page: IconGlobe, research_parts: IconSparkles };
 
 // Fold one streamed event into a message's steps array.
 function applyAgentEvent(steps, event) {
+  // The agent waits for its researchers, so they belong to its last step.
+  if (event.type === 'parts') {
+    const parts = event.questions.map(question => ({ question, steps: [], running: true }));
+    return steps.with(-1, { ...steps.at(-1), parts });
+  }
+  if (event.part !== undefined) {
+    const { part: index, ...own } = event;
+    const step = steps.at(-1);
+    const part = step.parts[index];
+    const changed = event.type === 'part_done'
+      ? { ...part, running: false, error: event.error }
+      : { ...part, steps: applyAgentEvent(part.steps, own) };
+    return steps.with(-1, { ...step, parts: step.parts.with(index, changed) });
+  }
   if (event.type === 'step_start') {
     return [...steps, { step: event.step, status: 'thinking', final: event.final }];
   }
@@ -449,11 +467,25 @@ function applyAgentEvent(steps, event) {
                status: event.tool ? 'running' : 'answering' };
     }
     if (event.type === 'step_done' && s.step === event.step.step) {
-      return { ...s, ...event.step, status: event.step.error ? 'error' : 'done' };
+      return { ...s, ...event.step, parts: s.parts, status: event.step.error ? 'error' : 'done' };
     }
     return s;
   });
 }
+
+const isWorking = step => ['thinking', 'running', 'answering'].includes(step.status);
+
+// The run ended before these steps did: nothing is working on them any more.
+const haltSteps = steps => steps.map(s => ({
+  ...s,
+  status: isWorking(s) ? 'halted' : s.status,
+  parts: s.parts?.map(p => ({ ...p, running: false, halted: p.running, steps: haltSteps(p.steps) })),
+}));
+
+// Every step, including those of the researchers.
+const allSteps = steps => steps.flatMap(s => [s, ...(s.parts ?? []).flatMap(p => allSteps(p.steps))]);
+
+const countLabel = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 const STOP_LABELS = {
   max_steps: 'hit the step limit',
@@ -464,14 +496,17 @@ const STOP_LABELS = {
 function AgentTrace({ steps, running, stats }) {
   const [open, setOpen] = useState(null);       // null = follow `running`
   const expanded = open ?? running;
-  const searches = steps.filter(s => s.tool && s.tool !== 'read_page' && s.status !== 'error').length;
+  const every = allSteps(steps);
+  const searches = every.filter(s => ['search_documents', 'web_search'].includes(s.tool) && s.status !== 'error').length;
+  const researchers = steps.reduce((n, s) => n + (s.parts?.length ?? 0), 0);
 
   let summary;
   if (running) {
-    summary = `Researching… step ${steps.length}`;
+    summary = `Researching… step ${every.length}`;
   } else {
-    summary = `Researched in ${steps.length} step${steps.length === 1 ? '' : 's'}`
-      + ` · ${searches} search${searches === 1 ? '' : 'es'}`;
+    summary = `${stats?.stop_reason === 'user' ? 'Stopped after' : 'Researched in'} ${countLabel(every.length, 'step', 'steps')}`;
+    if (researchers) summary += ` · ${countLabel(researchers, 'researcher', 'researchers')}`;
+    summary += ` · ${countLabel(searches, 'search', 'searches')}`;
     if (stats?.total_tokens) summary += ` · ${stats.total_tokens.toLocaleString()} tokens`;
     if (stats?.cost_usd != null) summary += ` · $${stats.cost_usd.toFixed(4)}`;
   }
@@ -502,7 +537,7 @@ function AgentTrace({ steps, running, stats }) {
 
 function AgentStepRow({ step }) {
   const ToolIcon = TOOL_ICONS[step.tool] ?? IconSearch;
-  const working = step.status === 'thinking' || step.status === 'running' || step.status === 'answering';
+  const working = isWorking(step);
   return (
     <li className={`agent-step ${step.status}`} data-testid="agent-step">
       <span className="agent-step-marker" aria-hidden="true" />
@@ -519,6 +554,11 @@ function AgentStepRow({ step }) {
             {working && <IconLoader className="spin" />}
           </div>
         )}
+        {step.parts?.length > 0 && (
+          <ul className="agent-parts">
+            {step.parts.map((p, i) => <AgentPartRow key={i} part={p} />)}
+          </ul>
+        )}
         {!step.tool && step.status === 'answering' && <div className="agent-thought muted">Writing the answer…</div>}
         {step.observation && (
           <details className="agent-observation">
@@ -532,11 +572,40 @@ function AgentStepRow({ step }) {
   );
 }
 
+const SpinningLoader = () => <IconLoader className="spin" />;
+
+function AgentPartRow({ part }) {
+  const last = part.steps.at(-1);
+  const doing = last?.args?.query ?? last?.args?.url;
+  let PartIcon = IconCheck;
+  if (part.running) PartIcon = SpinningLoader;
+  else if (part.halted) PartIcon = IconStop;
+  else if (part.error) PartIcon = IconAlert;
+  return (
+    <li className="agent-part" data-testid="agent-part">
+      <details>
+        <summary>
+          <PartIcon />
+          <span className="agent-part-question">{part.question}</span>
+          <span className="agent-part-count">{countLabel(part.steps.length, 'step', 'steps')}</span>
+        </summary>
+        <ol className="agent-steps">
+          {part.steps.map(s => <AgentStepRow key={s.step} step={s} />)}
+        </ol>
+      </details>
+      {part.running && doing && <div className="agent-part-doing">{doing}</div>}
+      {part.error && <div className="agent-step-error">{part.error}</div>}
+    </li>
+  );
+}
+
 function ChatPane({ projectId }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [researchEnabled, setResearchEnabled] = useState(false);
+  // The AbortController of the research that is running, if any.
+  const [running, setRunning] = useState(null);
   const [openCitation, setOpenCitation] = useState(null);
   const bottomRef = useRef(null);
 
@@ -548,6 +617,9 @@ function ChatPane({ projectId }) {
       .catch(() => { if (!cancelled) setMessages([]); });
     return () => { cancelled = true; };
   }, [projectId]);
+
+  // Leaving the project ends its research: nobody would see the answer.
+  useEffect(() => () => running?.abort(), [projectId, running]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -579,11 +651,14 @@ function ChatPane({ projectId }) {
   // gone after a reload.
   async function research(text) {
     const id = Date.now();
+    const controller = new AbortController();
+    setRunning(controller);
     const update = fn => setMessages(prev => prev.map(m => (m.id === id ? fn(m) : m)));
     setMessages(prev => [...prev, { id, role: 'assistant', content: '', steps: [], running: true }]);
     try {
       const done = await api.researchStream(projectId, text,
-        event => update(m => ({ ...m, steps: applyAgentEvent(m.steps, event) })));
+        event => update(m => ({ ...m, steps: applyAgentEvent(m.steps, event) })),
+        controller.signal);
       update(m => ({
         ...m,
         running: false,
@@ -592,8 +667,20 @@ function ChatPane({ projectId }) {
         stats: { total_tokens: done.total_tokens, cost_usd: done.cost_usd, stop_reason: done.stop_reason },
       }));
     } catch (err) {
-      update(m => ({ ...m, running: false, content: `⚠ Error: ${err.message}` }));
+      const stopped = controller.signal.aborted;
+      update(m => ({
+        ...m,
+        running: false,
+        steps: haltSteps(m.steps),
+        content: stopped ? 'You stopped this research.' : `⚠ Error: ${err.message}`,
+        stats: stopped && {
+          stop_reason: 'user',
+          // What the finished steps used.  A call that was cut off isn't in it.
+          total_tokens: allSteps(m.steps).reduce((n, s) => n + (s.prompt_tokens ?? 0) + (s.completion_tokens ?? 0), 0),
+        },
+      }));
     } finally {
+      setRunning(null);
       setBusy(false);
     }
   }
@@ -670,17 +757,29 @@ function ChatPane({ projectId }) {
           onKeyDown={handleKey}
           placeholder="Ask anything… (Enter to send, Shift+Enter for newline)"
           rows={1}
-          disabled={busy}
+          disabled={busy && !running}
           data-testid="chat-input"
         />
-        <button
-          className={`btn send-btn ${busy || !input.trim() ? 'btn-secondary' : 'btn-primary'}`}
-          onClick={send}
-          disabled={busy || !input.trim()}
-          data-testid="chat-send"
-        >
-          {busy ? '…' : 'Send →'}
-        </button>
+        {running && !input.trim() ? (
+          <button
+            className="btn send-btn btn-secondary"
+            onClick={() => running.abort()}
+            title="Stop the research"
+            data-testid="chat-stop"
+          >
+            <IconStop /> Stop
+          </button>
+        ) : (
+          <button
+            className={`btn send-btn ${busy || !input.trim() ? 'btn-secondary' : 'btn-primary'}`}
+            onClick={send}
+            disabled={busy || !input.trim()}
+            title={running ? 'You can send this when the research is done. Clear the text to stop it.' : undefined}
+            data-testid="chat-send"
+          >
+            {busy && !running ? '…' : 'Send →'}
+          </button>
+        )}
       </div>
 
       {openCitation && (

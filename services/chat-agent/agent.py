@@ -20,11 +20,17 @@
 # common design, an API's native tool calling, would need llm.py to support
 # each provider's tool format.
 #
+# How deep to go is also the model's choice.  For a question with many parts,
+# production offers one more tool, research_parts (deep_research.py): several
+# researchers, each a loop like this one, work on the parts at the same time,
+# and this loop gets their answers back as one observation.
+#
 # Limits, because a loop can run forever and every turn costs tokens:
 #   - max_steps:  at most this many LLM calls.  The last one is told to answer;
 #                 if it still doesn't, one rescue call with tools off asks for
 #                 the answer in plain text (so a run can make max_steps + 1 calls).
 #   - max_tokens: a token budget across all calls.  Works with every provider.
+#   - max_total_tokens: the same once the work was split up, researchers included.
 #   - max_cost_usd: a dollar budget, enforced only when prices are known.
 # Budgets are checked AFTER each call (you can't know a call's cost before it
 # runs), so one call can overshoot.  To leave room for an answer, the loop
@@ -86,7 +92,7 @@ class ToolError(Exception):
 class Tool:
     name: str
     description: str                                  # shown to the model, args included
-    run: Callable[[dict], Awaitable[list[Source]]]
+    run: Callable[[dict], Awaitable[list[Source] | Delegated]]
 
 
 def _query_arg(args: dict) -> str:
@@ -267,7 +273,9 @@ def production_tools(
 @dataclass
 class AgentLimits:
     max_steps: int = 12
-    max_tokens: int = 60_000          # across every call in the run; 0 = no token budget
+    max_tokens: int = 60_000          # across every call of this loop; 0 = no token budget
+    # With the tokens of the researchers it sent out.  Only applies once it did.
+    max_total_tokens: int = 0         # 0 = no such budget
     max_cost_usd: float = 0.0         # 0 = no dollar budget (also off when prices are 0)
     input_price_per_million: float = 0.0
     output_price_per_million: float = 0.0
@@ -294,6 +302,27 @@ class Citation:
 
 
 @dataclass
+class Part:
+    """One part of a question, worked on by a researcher of its own."""
+    question: str
+    answer: str = ""                 # numbered like the citations of the whole run
+    error: str | None = None         # set when there is no answer
+    steps: list[AgentStep] = field(default_factory=list)
+
+
+@dataclass
+class Delegated:
+    """What a tool returns when agents of its own did the work.
+
+    write(number) is the text for the model.  It calls number(citation) for
+    every passage it cites, to get the [N] that passage has in this run.
+    """
+    write: Callable[[Callable[[Citation], int]], str]
+    parts: list[Part]
+    usage: TokenUsage
+
+
+@dataclass
 class AgentStep:
     step: int
     thought: str = ""
@@ -301,7 +330,8 @@ class AgentStep:
     args: dict = field(default_factory=dict)
     observation: str = ""            # what the model was told (cut to _TRACE_CHARS)
     error: str | None = None
-    usage: TokenUsage = field(default_factory=TokenUsage)
+    usage: TokenUsage = field(default_factory=TokenUsage)      # without its parts
+    parts: list[Part] = field(default_factory=list)            # when it split the work up
 
 
 @dataclass
@@ -311,8 +341,13 @@ class AgentResult:
     stop_reason: str
     citations: list[Citation]
     steps: list[AgentStep]
-    usage: TokenUsage
+    usage: TokenUsage                # researchers included
     cost_usd: float | None
+
+
+def all_steps(steps: list[AgentStep]) -> list[AgentStep]:
+    """The steps, each followed by those of the researchers it sent out."""
+    return [s for step in steps for s in (step, *(s for p in step.parts for s in all_steps(p.steps)))]
 
 
 # ─── The prompt ───────────────────────────────────────────────────────────────
@@ -427,19 +462,23 @@ async def run_agent(
         {"role": "system", "content": system_prompt(tools, limits.max_steps)},
         {"role": "user", "content": question},
     ]
-    citations: list[Citation] = []
-    ref_by_text: dict[str, int] = {}
+    numbers = _Numbers()
     steps: list[AgentStep] = []
-    usage = TokenUsage()
+    usage = TokenUsage()             # this loop's own calls
+    delegated = TokenUsage()         # its researchers' calls
     force_final = False
 
     def result(answer: str, stop_reason: str) -> AgentResult:
-        return AgentResult(answer, stop_reason, citations, steps, usage, limits.cost_usd(usage))
+        total = _add(usage, delegated)
+        return AgentResult(answer, stop_reason, numbers.citations, steps, total, limits.cost_usd(total))
 
     def over_budget(projected: TokenUsage) -> bool:
         if limits.max_tokens and projected.total_tokens > limits.max_tokens:
             return True
-        cost = limits.cost_usd(projected)
+        total = _add(projected, delegated)
+        if limits.max_total_tokens and delegated.total_tokens and total.total_tokens > limits.max_total_tokens:
+            return True
+        cost = limits.cost_usd(total)
         return bool(limits.max_cost_usd and cost is not None and cost > limits.max_cost_usd)
 
     for n in range(1, limits.max_steps + 1):
@@ -544,7 +583,12 @@ async def run_agent(
                     "Try a different tool or query, or answer with what you have."
                 )
             else:
-                observation = _number_sources(found, citations, ref_by_text, step.tool)
+                if isinstance(found, Delegated):
+                    step.parts = found.parts
+                    delegated = _add(delegated, found.usage)
+                    observation = found.write(numbers.of)
+                else:
+                    observation = numbers.show(found, step.tool)
 
         step.observation = observation[:_TRACE_CHARS]
         left = limits.max_steps - n
@@ -556,7 +600,8 @@ async def run_agent(
 
         # Budget: stop now if already over, or make the next step the last if
         # one more call about the size of this one would cross the line.
-        if over_budget(usage):
+        # What researchers found is worth one more call to write it up.
+        if over_budget(usage) and not step.parts:
             return result("", "budget")
         if over_budget(_add(usage, reply.usage)):
             force_final = True
@@ -589,30 +634,43 @@ def step_to_dict(step: AgentStep) -> dict:
         "args": step.args, "observation": step.observation, "error": step.error,
         "prompt_tokens": step.usage.prompt_tokens,
         "completion_tokens": step.usage.completion_tokens,
+        "parts": [
+            {"question": p.question, "answer": p.answer, "error": p.error,
+             "steps": [step_to_dict(s) for s in p.steps]}
+            for p in step.parts
+        ],
     }
 
 
-def _number_sources(
-    found: list[Source],
-    citations: list[Citation],
-    ref_by_text: dict[str, int],
-    tool_name: str,
-) -> str:
-    """Give each result a citation number, reusing the number of a result the
-    model has already seen, and render them for the model."""
-    if not found:
-        return f"{tool_name} found nothing."
-    lines = []
-    for s in found:
-        ref = ref_by_text.get(s.text)
-        if ref is None:
-            ref = len(citations) + 1
-            ref_by_text[s.text] = ref
-            citations.append(Citation(ref, s.source, s.chunk_index, s.text))
-            lines.append(f"[{ref}] source: {s.source} (chunk {s.chunk_index})\n{s.text}")
-        else:
-            lines.append(f"[{ref}] (already shown above)")
-        if s.note:
-            lines.append(s.note)
-    return f"{tool_name} results:\n\n" + "\n\n".join(lines)
+class _Numbers:
+    """The citation number of every passage in a run.  A passage keeps its
+    number when it is found again."""
 
+    def __init__(self) -> None:
+        self.citations: list[Citation] = []
+        self._refs: dict[tuple[str, str], int] = {}
+        # Passages the model has read.  It hasn't read what a researcher cites.
+        self._shown: set[int] = set()
+
+    def of(self, c: Source | Citation) -> int:
+        key = (c.source, c.text)
+        if key not in self._refs:
+            self._refs[key] = len(self.citations) + 1
+            self.citations.append(Citation(self._refs[key], c.source, c.chunk_index, c.text))
+        return self._refs[key]
+
+    def show(self, found: list[Source], tool_name: str) -> str:
+        """The results of a search or a page, numbered, for the model."""
+        if not found:
+            return f"{tool_name} found nothing."
+        lines = []
+        for s in found:
+            ref = self.of(s)
+            if ref in self._shown:
+                lines.append(f"[{ref}] (already shown above)")
+            else:
+                self._shown.add(ref)
+                lines.append(f"[{ref}] source: {s.source} (chunk {s.chunk_index})\n{s.text}")
+            if s.note:
+                lines.append(s.note)
+        return f"{tool_name} results:\n\n" + "\n\n".join(lines)

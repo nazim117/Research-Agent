@@ -478,7 +478,27 @@ async def test_run_eval_deep_mode(fake_embed):
     assert "cited_recall" in compare([rec])
 
 
+async def test_agent_mode_counts_what_its_researchers_did(fake_embed):
+    async def llm(messages):
+        last = messages[-1]["content"]
+        if messages[1]["content"].startswith("part "):
+            reply = '{"answer": "x [1]"}' if "results" in last else '{"tool": "search_documents", "args": {"query": "cats"}}'
+        elif "researchers found" in last:
+            reply = '{"answer": "From the notes [1]."}'
+        else:
+            reply = '{"tool": "research_parts", "args": {"questions": ["part a", "part b"]}}'
+        return LLMResult(reply, TokenUsage(100, 10, 110))
+
+    cfg = RunConfig(name="split", mode="agent", generate=True, chunk_size=60, chunk_overlap=10, top_k=1,
+                    recall_ks=[1], agent_split=True)
+    rec = await run_eval(cfg, RunnerDeps(vstore=FakeVectorStore(), llm=llm), dataset=TINY)
+    q1 = rec["questions"][0]
+    assert [s["tool"] for s in q1["agent_steps"]] == ["research_parts", *["search_documents", None] * 2, None]
+    assert q1["usage_answer"]["total_tokens"] == 660
+    assert rec["summary"]["mean_researchers"] == 2 and "mean_researchers" in compare([rec])
+
+
 def test_shipped_deep_configs_load():
-    for name in ("deep", "broad_agent", "broad_agent_long", "broad_deep", "deep_adversarial"):
+    for name in ("deep", "broad_agent", "broad_agent_long", "broad_research", "broad_deep", "deep_adversarial"):
         cfg = load_config(EVALS_DIR / "configs" / f"{name}.toml")
         assert cfg.generate and load_dataset(cfg.dataset).questions

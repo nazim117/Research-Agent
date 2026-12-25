@@ -10,4 +10,6 @@ chunk_overlap = 50
 top_k = 3
 agent_max_steps = 12
 agent_max_tokens = 120000
+agent_split = true
+deep_max_questions = 8
 agent_fake_web_search = true

@@ -115,8 +115,22 @@ per question (52% fewer). Four of eight stopped after round 1.
 These broad_agent numbers are from its old limits (6 steps, 60,000 tokens). It
 now has 12 steps and 120,000, like the app.
 
+### One mode that chooses its own depth
+
+`/research` can now split a question itself (`agent_split = true`). Two things
+to check: does it split when it should, and does it leave simple questions alone?
+
+```bash
+python -m evals run evals/configs/broad_agent.toml evals/configs/broad_research.toml evals/configs/broad_deep.toml --judge --questions
+python -m evals run evals/configs/agent.toml --judge
+```
+
+`mean_researchers` is how many it sent out per question. It should be 0, or
+close to it, on `agent.toml`. If `broad_research` matches `broad_deep` for
+fewer tokens, `/research/deep` can go. Not measured yet.
+
 - **agent_recall:** did the research find the passages? Covers everything the
-  researchers saw.
+  researchers saw (with `agent_split`, what they cited).
 - **cited_recall:** did they reach the answer? Only counts passages the answer
   cites. This is the closest thing here to "is the answer complete".
 - **faithfulness** checks at most 15 claims per answer, so on a long report it

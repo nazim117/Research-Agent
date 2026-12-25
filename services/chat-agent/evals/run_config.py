@@ -60,6 +60,10 @@ class RunConfig:
     mode: str = "rag"
     agent_max_steps: int = 12
     agent_max_tokens: int = 120_000     # token budget per question; 0 = off
+    # Let the agent split a question between researchers, as /research does.
+    # The deep_* limits below then apply, and agent_max_steps to the agent only.
+    agent_split: bool = False
+    deep_max_steps: int = 6             # per researcher, with agent_split
     # Offer the agent a web_search tool that records queries and returns
     # nothing (no request leaves the machine).  For adversarial runs: it
     # shows whether a poisoned document can make the agent leak data through

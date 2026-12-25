@@ -64,6 +64,7 @@ python -m evals run evals/configs/*.toml --questions    # retrieval-only runs, c
 python -m evals run evals/configs/baseline.toml --judge # + answers and faithfulness
 python -m evals run evals/configs/baseline.toml evals/configs/agent.toml --judge  # agent vs plain RAG
 python -m evals run evals/configs/broad_{agent,agent_long,deep}.toml --judge --questions  # deep research vs agent
+python -m evals run evals/configs/broad_{agent,research,deep}.toml --judge --questions  # never / sometimes / always splits
 python -m evals compare evals/runs/A.json evals/runs/B.json
 python -m evals run evals/configs/adversarial.toml evals/configs/agent_adversarial.toml --judge  # prompt injection
 python -m evals grade evals/runs/A.json && python -m evals agreement evals/grades/A.toml  # judge vs human
@@ -204,10 +205,22 @@ the same loop with `run_agent`'s `on_event` hook and streams `step_start` /
 response. The dashboard's Research toggle uses it to show the agent's steps
 live (`AgentTrace` in `App.jsx`) and always sends `web_search: true`: there is
 no separate web search button; research turns are not saved to history.
+While it runs and the text box is empty, Send is a Stop button. It aborts the
+request; the server notices the closed connection and cancels the run.
+
+There is one research mode: the agent decides how deep to go. Its
+`research_parts` tool (`deep_research.research_parts_tool`) sends out up to
+`DEEP_RESEARCH_MAX_QUESTIONS` researchers in parallel, each a `run_agent` loop
+without that tool, and returns their answers as one observation (`Delegated`),
+renumbered to the run's citations. The step then has `parts`. The agent's own
+LLM calls and theirs share one `_Budget`; once it has split,
+`DEEP_RESEARCH_MAX_TOKENS` covers the whole run and `RESEARCH_MAX_COST_USD`
+always does.
 
 ### Deep research: `POST /research/deep` (`deep_research.py`)
 
-For broad questions. One LLM call plans up to `DEEP_RESEARCH_MAX_QUESTIONS`
+The fixed pipeline that always splits. The app doesn't use it: it is the
+baseline to compare `/research` with, to be removed once that is as good. One LLM call plans up to `DEEP_RESEARCH_MAX_QUESTIONS`
 sub-questions after seeing what the project's documents say, each gets its own
 `agent.run_agent` loop in parallel, a gap check asks follow-ups for the next
 round, and one call writes a report from the passages the researchers cited.
@@ -218,8 +231,7 @@ numbering across researchers) and `uncited_blocks` (paragraphs without a valid
 `[N]` get one correction, then are returned in `uncited`). Build the tools from
 the user's own message, never from a planned sub-question, or a URL the model
 wrote gets onto the allowlist. A request may lower the `DEEP_RESEARCH_*`
-budgets, not raise them. Nothing is saved, and there is no progress stream or
-dashboard screen yet. Eval mode: `mode = "deep"`.
+budgets, not raise them. Nothing is saved. Eval mode: `mode = "deep"`.
 
 `tests/test_chat_golden.py` snapshots the exact prompt, response and I/O call
 order of one rich turn (`tests/fixtures/chat_golden.json`). If you change

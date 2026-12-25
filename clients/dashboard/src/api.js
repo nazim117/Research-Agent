@@ -26,17 +26,20 @@ export const chat = (projectId, sessionId, message) =>
 // The research agent (POST /research/stream). Reads newline-delimited JSON
 // events as they arrive and hands each one to onEvent, so the UI can show
 // the agent's steps live: step_start, action (its thought and tool call),
-// step_done. Resolves with the final "done" event, which carries the answer,
+// step_done, and for a question it splits up: parts, part_done and the steps
+// of each part. Aborting `signal` closes the connection, which makes the
+// server stop the run. Resolves with the final "done" event, which carries the answer,
 // citations and token usage; rejects on an "error" event. Like pullModel
 // below, a line can be split across network chunks, so a partial last line
 // is carried over to the next read.
 //
 // Research always includes the web: there is no separate web search button.
-export async function researchStream(projectId, message, onEvent) {
+export async function researchStream(projectId, message, onEvent, signal) {
   const res = await fetch(BASE + '/research/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ project_id: projectId, message, web_search: true }),
+    signal,
   });
   if (!res.ok) {
     const text = await res.text();

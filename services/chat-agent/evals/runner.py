@@ -29,7 +29,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -183,7 +183,9 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict, s
     passages, however many searches it took.
 
     A deep run is judged against the passages its report writer was given.
-    Its agent_recall still covers everything its researchers saw.
+    Its agent_recall still covers everything its researchers saw.  When the
+    agent splits a question itself, agent_recall covers what its researchers
+    cited, because that is all it gets from them.
     """
     async def search(query: str):
         return (await retriever.retrieve(project_id, query))[: cfg.top_k]
@@ -221,7 +223,17 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict, s
         }
         result, seen_by_agent = _as_agent_result(deep)
     else:
+        if cfg.agent_split:
+            limits.max_total_tokens = cfg.deep_max_tokens
+            tools, llm = deep_research.research_tools(q.question, tools, llm, deep_research.DeepLimits(
+                max_questions=cfg.deep_max_questions,
+                max_rounds=cfg.deep_max_rounds,
+                max_tokens=cfg.deep_max_tokens,
+                parallel=settings.llm_parallel,
+                agent=replace(limits, max_steps=cfg.deep_max_steps),
+            ))
         result = await agent.run_agent(q.question, tools, llm, limits)
+        row["researchers"] = sum(len(s.parts) for s in result.steps)
         seen_by_agent = result.citations
     row["generation_ms"] = round((time.perf_counter() - t0) * 1000, 1)
     row["answer"] = result.answer
@@ -229,7 +241,7 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict, s
     row["usage_answer"] = asdict(result.usage)
     row["stop_reason"] = result.stop_reason
     row["agent_steps"] = [
-        {"tool": s.tool, "args": s.args, "error": s.error} for s in result.steps
+        {"tool": s.tool, "args": s.args, "error": s.error} for s in agent.all_steps(result.steps)
     ]
     row["agent_seen"] = [{"source": c.source, "chunk_index": c.chunk_index} for c in result.citations]
     if q.answerable:
@@ -244,7 +256,7 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict, s
         error = next((s.error for s in reversed(result.steps) if s.error), "")
         row["answer_error"] = f"agent stopped ({result.stop_reason}): {error}"
 
-    tool_calls = [{"tool": s.tool, "args": s.args} for s in result.steps if s.tool]
+    tool_calls = [{"tool": s.tool, "args": s.args} for s in agent.all_steps(result.steps) if s.tool]
     row["context_sources"] = [c.source for c in result.citations]
     await _score_answer(cfg, q, row, [c.text for c in result.citations], tool_calls, scorer)
 
@@ -439,6 +451,8 @@ def summarize(
             [sum(1 for s in r["agent_steps"] if s["tool"] and s["error"] != agent.FINAL_STEP_IGNORED)
              for r in rows]
         )
+        if cfg.agent_split:
+            summary["mean_researchers"] = metrics.mean([r["researchers"] for r in rows])
         summary["agent_recall"] = metrics.mean([r["agent_recall"] for r in answerable])
         summary["cited_recall"] = metrics.mean([r["cited_recall"] for r in answerable])
         reasons: dict[str, int] = {}
