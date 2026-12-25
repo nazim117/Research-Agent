@@ -5,6 +5,7 @@ spells out exactly what the "model" decides at every step.
 """
 
 import json
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -292,7 +293,6 @@ async def test_production_tools_scope_search_to_the_project():
 # ─── POST /research ───────────────────────────────────────────────────────────
 
 async def test_research_route_end_to_end():
-    from unittest.mock import AsyncMock, patch
 
     from httpx import ASGITransport, AsyncClient
 
@@ -365,7 +365,6 @@ async def test_events_on_llm_error_end_with_the_failed_step():
 
 
 async def test_research_stream_emits_ndjson_events_then_done():
-    from unittest.mock import AsyncMock, patch
 
     from httpx import ASGITransport, AsyncClient
 
@@ -418,7 +417,6 @@ async def test_plain_text_on_the_final_step_is_taken_as_the_answer():
 
 
 async def test_research_stream_reports_failures_in_band():
-    from unittest.mock import AsyncMock, patch
 
     from httpx import ASGITransport, AsyncClient
 
@@ -438,28 +436,20 @@ async def test_research_stream_reports_failures_in_band():
 
 
 async def test_a_blocked_search_engine_is_not_asked_again():
-    calls = []
-    works = False
-
-    async def engine(query, limit):
-        calls.append(query)
-        if not works:
-            raise WebToolError("blocked")
-        return []
-
+    engine = AsyncMock(side_effect=WebToolError("blocked"))
     tool = agent.web_search_tool(engine)
-    for q in ("a", "b"):
+    for _ in range(2):
         with pytest.raises(ToolError, match="blocked"):
-            await tool.run({"query": q})
+            await tool.run({"query": "a"})
     with pytest.raises(ToolError, match="not working"):
-        await tool.run({"query": "c"})
-    assert calls == ["a", "b"]
+        await tool.run({"query": "a"})
+    assert engine.await_count == 2
 
-    # One failure and then an answer is a hiccup, not a block.
-    tool, works = agent.web_search_tool(engine), False
-    for works in (False, True, False, True):
-        try:
-            await tool.run({"query": "d"})
-        except ToolError as exc:
-            assert "blocked" in str(exc)
-    assert len(calls) == 6
+
+async def test_one_failed_search_between_good_ones_is_no_block():
+    engine = AsyncMock(side_effect=[WebToolError("busy"), [], WebToolError("busy"), []])
+    tool = agent.web_search_tool(engine)
+    for _ in range(2):
+        with pytest.raises(ToolError, match="busy"):
+            await tool.run({"query": "a"})
+        assert await tool.run({"query": "a"}) == []
