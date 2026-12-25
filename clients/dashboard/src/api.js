@@ -196,6 +196,14 @@ export async function pullModel(modelName, onProgress) {
 
 export const getLlmConfig = () => request('GET', '/config');
 
+// Notion as an outside source. The tokens stay on the server.
+export const getNotionConnection = () => request('GET', '/connections/notion');
+
+// Resolves to {url}: the Notion page where the user approves the connection.
+export const startNotionConnection = () => request('POST', '/connections/notion/connect');
+
+export const disconnectNotion = () => request('DELETE', '/connections/notion');
+
 // Lightweight reachability checks, both derived from the real aggregate
 // health check rather than their own endpoints.
 export async function testOllamaConnection() {

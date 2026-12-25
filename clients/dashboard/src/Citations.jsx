@@ -9,6 +9,19 @@ import remarkTableEnd from './remarkTableEnd.js';
 // and /history. `text` is the passage the model was given.
 
 const isWeb = citation => /^https?:\/\//.test(citation.source);
+const isNotion = citation => /^https:\/\/((app|www)\.)?notion\.(com|so)\//.test(citation.source);
+
+// What to call a source in a list. Notion URLs are only an ID, so use the
+// page's title, which is the first line of the passage.
+function sourceName(citation) {
+  if (isNotion(citation)) return `${citation.text?.split('\n')[0] || citation.source} · Notion`;
+  return isWeb(citation) ? citation.source : `${citation.source} · chunk ${citation.chunk_index}`;
+}
+
+function sourceKind(citation) {
+  if (isNotion(citation)) return 'Notion page';
+  return isWeb(citation) ? 'Web result' : citation.source;
+}
 
 // A reply whose [N] markers open the passage they cite.
 export function CitedMarkdown({ text, citations, onOpen }) {
@@ -55,7 +68,7 @@ export function CitationList({ citations, onOpen }) {
         {citations.map(c => (
           <li key={c.ref} className="sources-item" data-testid="citation-item">
             <button type="button" className="link-btn" onClick={() => onOpen(c)}>
-              [{c.ref}] {c.source}{!isWeb(c) && ` · chunk ${c.chunk_index}`}
+              [{c.ref}] {sourceName(c)}
             </button>
           </li>
         ))}
@@ -86,7 +99,7 @@ export function PassageDialog({ citation, onClose }) {
     >
       <div className="modal-header">
         <div className="modal-title" id="passage-title">
-          [{citation.ref}] {isWeb(citation) ? 'Web result' : citation.source}
+          [{citation.ref}] {sourceKind(citation)}
         </div>
         <button
           type="button"

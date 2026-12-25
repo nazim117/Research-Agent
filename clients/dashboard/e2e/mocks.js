@@ -171,6 +171,10 @@ export async function mockApi(page, overrides = {}) {
       return respond(overrides.ingest ?? FIXTURES.ingestUrl);
     }
 
+    if (method === 'GET' && /\/connections\/notion$/.test(path)) {
+      return respond(overrides.notion ?? { state: 'not_connected', workspace: null });
+    }
+
     // ── Studio data ───────────────────────────────────────────────────────────
     if (method === 'GET' && /\/decisions$/.test(path)) {
       return respond(overrides.decisions ?? []);

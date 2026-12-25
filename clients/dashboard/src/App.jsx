@@ -5,6 +5,7 @@ import {
   IconX, IconSettings, IconRefresh, IconUpload, IconLoader,
   IconSearch, IconBook, IconBot, IconClipboard, IconSun, IconCheck, IconAlert,
   IconTrash, IconChevronLeft, IconChevronRight, IconGlobe, IconSparkles, IconStop,
+  IconNotion,
 } from './icons.jsx';
 import SetupWizard, { STATUS_KEY as WIZARD_STATUS_KEY } from './wizard/SetupWizard.jsx';
 import SettingsPage from './settings/SettingsPage.jsx';
@@ -223,18 +224,50 @@ function DropZone({ busy, url, setUrl, onFile, onUrl }) {
   );
 }
 
-function LeftPane({ projectId, sourcesKey, onSourcesChange, setToast }) {
+// The user's Notion workspace: searched live, so there are no chunks to count.
+// Once connected, every project uses it.
+function NotionSource({ state, onOpenSettings }) {
+  return (
+    <div className="source-item" data-testid="notion-source">
+      <IconNotion />
+      <span className="source-name">Notion</span>
+      {state === 'connected'
+        ? <span className="source-chunks">whole workspace</span>
+        : (
+          <button type="button" className="link-btn" onClick={onOpenSettings}>
+            {state === 'expired' ? 'Connect again' : 'Connect'}
+          </button>
+        )}
+    </div>
+  );
+}
+
+function LeftPane({ projectId, sourcesKey, onSourcesChange, onOpenNotionSettings, setToast }) {
   const [busy, setBusy] = useState(false);
   const [url, setUrl] = useState('');
   const [searchQ, setSearchQ] = useState('');
   const [searchResults, setSearchResults] = useState([]);
   const [searching, setSearching] = useState(false);
   const [sources, setSources] = useState([]);
+  const [notion, setNotion] = useState(null); // its state; null = unknown
   const [flashcardSourceBusy, setFlashcardSourceBusy] = useState(null);
 
   useEffect(() => {
     if (!projectId) { setSources([]); return; }
   }, [projectId]);
+
+  // Signing in to Notion happens in another tab, so look again on return.
+  useEffect(() => {
+    setNotion(null);
+    if (!projectId) return;
+    let current = true;
+    const load = () => api.getNotionConnection()
+      .then(n => { if (current) setNotion(n.state); })
+      .catch(() => { if (current) setNotion(null); });
+    load();
+    window.addEventListener('focus', load);
+    return () => { current = false; window.removeEventListener('focus', load); };
+  }, [projectId, sourcesKey]);
 
   useEffect(() => {
     if (!projectId) { setSources([]); return; }
@@ -418,6 +451,9 @@ function LeftPane({ projectId, sourcesKey, onSourcesChange, setToast }) {
               </div>
             ))
           )}
+          {notion && (
+            <NotionSource state={notion} onOpenSettings={onOpenNotionSettings} />
+          )}
         </div>
 
       </div>
@@ -440,7 +476,7 @@ const CHAT_SESSION_ID = 'default';
 // part (tool research_parts).  That step then has `parts`, each with a
 // question and steps of its own.
 
-const TOOL_ICONS = { search_documents: IconSearch, web_search: IconGlobe, read_page: IconGlobe, research_parts: IconSparkles };
+const TOOL_ICONS = { search_documents: IconSearch, web_search: IconGlobe, read_page: IconGlobe, search_notion: IconSearch, read_notion_page: IconBook, research_parts: IconSparkles };
 
 // Fold one streamed event into a message's steps array.
 function applyAgentEvent(steps, event) {
@@ -497,7 +533,7 @@ function AgentTrace({ steps, running, stats, research }) {
   const [open, setOpen] = useState(null);       // null = follow `running`
   const expanded = open ?? running;
   const every = allSteps(steps);
-  const searches = every.filter(s => ['search_documents', 'web_search'].includes(s.tool) && s.status !== 'error').length;
+  const searches = every.filter(s => ['search_documents', 'web_search', 'search_notion'].includes(s.tool) && s.status !== 'error').length;
   const researchers = steps.reduce((n, s) => n + (s.parts?.length ?? 0), 0);
 
   let summary;
@@ -1476,6 +1512,10 @@ export default function App() {
         projectId={activeId}
         sourcesKey={sourcesKey}
         onSourcesChange={() => setSourcesKey(k => k + 1)}
+        onOpenNotionSettings={() => {
+          localStorage.setItem('settingsTab', JSON.stringify('notion'));
+          setShowSettings(true);
+        }}
         setToast={setToast}
       />
       <PaneResizer
@@ -1512,7 +1552,7 @@ export default function App() {
 
       {showSettings && (
         <SettingsPage
-          onClose={() => setShowSettings(false)}
+          onClose={() => { setShowSettings(false); setSourcesKey(k => k + 1); }}
           projects={projects}
           activeId={activeId}
           onSelectProject={selectProject}

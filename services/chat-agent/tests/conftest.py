@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import sys
 import uuid
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -29,6 +30,19 @@ import pytest_asyncio
 _SERVICE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SERVICE_DIR not in sys.path:
     sys.path.insert(0, _SERVICE_DIR)
+
+
+# ─── Outside sources ──────────────────────────────────────────────────────────
+
+@pytest.fixture(autouse=True)
+def _no_connections(monkeypatch):
+    """Most tests call routes without the app's startup, and must not
+    see a real sign-in.  Notion is not connected unless a test replaces this."""
+    if main := sys.modules.get("main"):
+        from connections import ConnectionStatus
+        monkeypatch.setattr(
+            main.notion_connection, "status", AsyncMock(return_value=ConnectionStatus("not_connected")),
+        )
 
 
 # ─── Reachability helpers ─────────────────────────────────────────────────────

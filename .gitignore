@@ -59,3 +59,5 @@ secrets/
 docs/
 
 **/__pycache__/
+# Sign-in tokens of connected services (connections.py)
+connections/

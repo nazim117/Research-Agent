@@ -29,13 +29,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from fastapi import HTTPException
 
 import agent
-from deep_research import cited_refs
 from llm import LLMResult
 from rag import Chunk, Retriever
 from web_pages import UrlAllowlist
@@ -60,6 +59,9 @@ class ChatDeps:
     memory_collection: str                       # Qdrant collection for conversation vectors
     memory_k: int                                # how many memory hits to fetch
     memory_threshold: float | None               # min score for a memory hit
+    # The tools of the outside sources that are connected, such as Notion:
+    # connected_tools(what the user typed).
+    connected_tools: Callable[[str], Awaitable[list[agent.Tool]]] | None = None
 
 
 # ─── Step 1: retrieve ─────────────────────────────────────────────────────────
@@ -93,6 +95,11 @@ async def retrieve_documents(deps: ChatDeps, project_id: str, query: str) -> lis
         [(c.source, c.chunk_index) for c in doc_chunks],
     )
     return doc_chunks
+
+
+async def connected_tools(deps: ChatDeps, question: str) -> list[agent.Tool]:
+    """What to add to production_tools() for the outside sources, if any."""
+    return await deps.connected_tools(question) if deps.connected_tools else []
 
 
 def production_tools(
@@ -212,16 +219,28 @@ _SOURCES_ONLY = (
 )
 
 
+_NOT_ENOUGH = (
+    "- If it does not, search in other words before you say that something can't be "
+    "found."
+)
+_NOT_ENOUGH_NOTION = (
+    "- If it does not, use search_notion next.  The user's Notion workspace is one of "
+    "their sources too, and it has not been searched yet.\n"
+    "- If that does not help either, search in other words before you say that something "
+    "can't be found."
+)
+
+
 def loop_instructions(tools: list[agent.Tool], max_steps: int) -> str:
     """What build_prompt adds when the model may search again."""
+    notion = any(t.name == "search_notion" for t in tools)
     return (
         f"{agent.tool_instructions(tools)}\n\n"
         "The documents were already searched once, with the user's message as the query.  "
         "What that found is below.\n"
         "- If it answers the question, answer now.\n"
-        "- If it does not, search in other words before you say that something can't be "
-        "found.  Do the same when the message only makes sense with the conversation: "
-        "put what it refers to in the query.\n"
+        f"{_NOT_ENOUGH_NOTION if notion else _NOT_ENOUGH}  Do the same when the message only "
+        "makes sense with the conversation: put what it refers to in the query.\n"
         "- If the question is about several things, search for each one that is missing.\n"
         "- Never repeat a search.\n"
         f"- You have at most {max_steps} steps in total, the last one for your answer."
@@ -413,8 +432,8 @@ def build_prompt(message: str, session_id: str, ctx: ChatContext, instructions: 
 _UNCITED = (
     "Your answer cites no source, so check it before the user sees it.\n"
     "- If it states facts from the excerpts, give it again with their numbers, e.g. [1].\n"
-    "- If it states facts that are not in the excerpts, search for them with "
-    "search_documents, or leave them out and say they were not found.\n"
+    "- If it states facts that are not in the excerpts, search for them, "
+    "or leave them out and say they were not found.\n"
     "- If the message needs no sources (a greeting, or a request about this "
     "conversation), or your answer says that nothing was found, give it again.\n"
     "Reply with one JSON object, as before."
@@ -422,7 +441,7 @@ _UNCITED = (
 _NOTHING_FOUND = (
     "No search has found anything yet, so there is no source for any fact and no number "
     "to cite.\n"
-    "- If the message asks for information, use search_documents now with other words, "
+    "- If the message asks for information, search again now with other words, "
     "and name what the message refers to.\n"
     "- If it needs no sources (a greeting, or a request about this conversation), give "
     "the same answer again.\n"
@@ -435,7 +454,7 @@ def _check_sources(text: str, citations: list[agent.Citation]) -> str:
     """The rule to answer from sources only, checked in code: models that are
     told so still state facts from memory.  An answer that cites nothing may be
     fine (a greeting), so the model gets to look at it again, once."""
-    if {c.ref for c in citations}.intersection(cited_refs(text)):
+    if {c.ref for c in citations}.intersection(agent.cited_refs(text)):
         return ""
     return _UNCITED if citations else _NOTHING_FOUND
 
@@ -456,7 +475,7 @@ async def answer(
         check=_check_sources,
     )
     result = await agent.run_agent(message, tools, llm, limits, on_event, start)
-    cited = set(cited_refs(result.answer))
+    cited = set(agent.cited_refs(result.answer))
     if cited and not cited.intersection(c.ref for c in result.citations):
         # Every source it names is made up, and then so is what they are for.
         logger.warning("answer cites only sources that don't exist: %r", result.answer)
@@ -546,7 +565,11 @@ async def run_chat(
 
     await emit(_first_search_events(message))
     ctx = await retrieve(deps, project_id, session_id, message, web_search)
-    tools = production_tools(deps, project_id, web=False)
+    connected = await connected_tools(deps, message)
+    tools = [*production_tools(deps, project_id, web=False), *connected]
+    if connected:
+        # An outside source takes steps of its own: search it, then read a page.
+        limits = replace(limits, max_steps=limits.max_steps + 2)
     prompt = build_prompt(message, session_id, ctx, loop_instructions(tools, limits.max_steps))
     await emit(_first_search_events(message, prompt))
 

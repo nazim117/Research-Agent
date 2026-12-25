@@ -97,9 +97,12 @@ class Tool:
     name: str
     description: str                                  # shown to the model, args included
     run: Callable[[dict], Awaitable[list[Source] | Delegated]]
+    # A place the user added as a source, such as "their Notion workspace".  The
+    # model may not say that something can't be found before it looked there.
+    must_search: str = ""
 
 
-def _query_arg(args: dict) -> str:
+def query_arg(args: dict) -> str:
     query = args.get("query")
     if not isinstance(query, str) or not query.strip():
         raise ToolError('needs a non-empty "query" string, e.g. {"query": "launch date"}')
@@ -109,7 +112,7 @@ def _query_arg(args: dict) -> str:
 def document_search_tool(search: Callable[[str], Awaitable[list]]) -> Tool:
     """search(query) returns rag.Chunk objects, already scoped to one project."""
     async def run(args: dict) -> list[Source]:
-        chunks = await search(_query_arg(args))
+        chunks = await search(query_arg(args))
         return [Source(c.source, c.chunk_index, c.text) for c in chunks]
 
     return Tool(
@@ -145,7 +148,7 @@ def web_search_tool(
 
     async def run(args: dict) -> list[Source]:
         nonlocal failures
-        query = _query_arg(args)
+        query = query_arg(args)
         if failures >= _MAX_SEARCH_FAILURES:
             raise ToolError(
                 "web search is not working, so don't use it again.  Read pages you "
@@ -175,19 +178,63 @@ def web_search_tool(
     )
 
 
-def read_page_tool(
-    fetch: Callable[[str], Awaitable[dict]], allowed: UrlAllowlist, page_chars: int = 12_000,
-) -> Tool:
-    """Open a web page and return its text as numbered passages.  fetch(url)
-    is web_tools.web_fetch or a stand-in.
+class Pages:
+    """The pages one run has read, given out in parts.
 
     A long page comes in parts of about page_chars characters, because
     everything a tool returns is sent again with every later LLM call.
     Pages are kept for the length of the run, so part 2 needs no new request.
     """
-    pages: dict[str, tuple[list[list[Source]], bool]] = {}
 
-    async def load(url: str) -> tuple[list[list[Source]], bool]:
+    def __init__(self, page_chars: int) -> None:
+        self._page_chars = page_chars
+        self._pages: dict[str, tuple[list[list[Source]], bool]] = {}
+
+    async def read(
+        self, key: str, args: dict, load: Callable[[], Awaitable[tuple[list[Source], bool]]],
+    ) -> list[Source]:
+        """The part that args asks for.  load() gets the page the first time:
+        its passages (at least one), and whether its end is missing."""
+        try:
+            part = int(args.get("part") or 1)
+        except (TypeError, ValueError):
+            raise ToolError('"part" must be a whole number') from None
+
+        if key not in self._pages:
+            passages, truncated = await load()
+            self._pages[key] = self._split(passages), truncated
+        parts, truncated = self._pages[key]
+        if not 1 <= part <= len(parts):
+            raise ToolError(f"there is no part {part}: this page has {len(parts)} part(s)")
+
+        found = parts[part - 1]
+        note = ""
+        if part < len(parts):
+            note = f'(End of part {part} of {len(parts)}.  For more, use "part": {part + 1}.)'
+        elif truncated:
+            note = "(The page was too large to load in full.  The rest is missing.)"
+        return [*found[:-1], replace(found[-1], note=note)]
+
+    def _split(self, passages: list[Source]) -> list[list[Source]]:
+        parts: list[list[Source]] = [[]]
+        used = 0
+        for p in passages:
+            if parts[-1] and used + len(p.text) > self._page_chars:
+                parts.append([])
+                used = 0
+            parts[-1].append(p)
+            used += len(p.text)
+        return parts
+
+
+def read_page_tool(
+    fetch: Callable[[str], Awaitable[dict]], allowed: UrlAllowlist, page_chars: int = 12_000,
+) -> Tool:
+    """Open a web page and return its text as numbered passages.  fetch(url)
+    is web_tools.web_fetch or a stand-in."""
+    pages = Pages(page_chars)
+
+    async def load(url: str) -> tuple[list[Source], bool]:
         try:
             page = await fetch(url)
         except WebToolError as exc:
@@ -202,15 +249,7 @@ def read_page_tool(
                 f"{url} has no readable text (type {content_type or 'unknown'}).  "
                 "It may be a PDF, an image, or a page that needs JavaScript"
             )
-        parts: list[list[Source]] = [[]]
-        used = 0
-        for i, passage in enumerate(split_passages(text)):
-            if parts[-1] and used + len(passage) > page_chars:
-                parts.append([])
-                used = 0
-            parts[-1].append(Source(url, i, passage))
-            used += len(passage)
-        return parts, bool(page.get("truncated"))
+        return [Source(url, i, p) for i, p in enumerate(split_passages(text))], bool(page.get("truncated"))
 
     async def run(args: dict) -> list[Source]:
         wanted = args.get("url")
@@ -222,24 +261,7 @@ def read_page_tool(
                 "that URL is not allowed.  Only URLs that web_search returned or "
                 "that the user wrote in the question can be opened"
             )
-        try:
-            part = int(args.get("part") or 1)
-        except (TypeError, ValueError):
-            raise ToolError('"part" must be a whole number') from None
-
-        if url not in pages:
-            pages[url] = await load(url)
-        parts, truncated = pages[url]
-        if not 1 <= part <= len(parts):
-            raise ToolError(f"there is no part {part}: this page has {len(parts)} part(s)")
-
-        found = parts[part - 1]
-        note = ""
-        if part < len(parts):
-            note = f'(End of part {part} of {len(parts)}.  For more, use "part": {part + 1}.)'
-        elif truncated:
-            note = "(The page was too large to load in full.  The rest is missing.)"
-        return [*found[:-1], replace(found[-1], note=note)]
+        return await pages.read(url, args, lambda: load(url))
 
     return Tool(
         name="read_page",
@@ -285,6 +307,21 @@ class Citation:
     source: str
     chunk_index: int
     text: str
+
+
+# [3], and [1, 2], which models also write.
+CITE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+CODE = re.compile(r"(```.*?```|`[^`\n]*`)", re.DOTALL)
+
+
+def refs_in(match: re.Match) -> list[int]:
+    return [int(n) for n in match[1].split(",")]
+
+
+def cited_refs(text: str) -> list[int]:
+    """Every source number `text` cites, in order.  Code is skipped: items[1]
+    in a code sample is not a citation."""
+    return [n for m in CITE.finditer(CODE.sub(" ", text)) for n in refs_in(m)]
 
 
 @dataclass
@@ -378,6 +415,11 @@ def system_prompt(tools: list[Tool], max_steps: int) -> str:
             "   read_page, and use the newest entry on it.  If you can't open one, "
             "   say which source and date your answer rests on."
         )
+    elsewhere = "".join(
+        f"   {t.must_search[0].upper()}{t.must_search[1:]} is one of the user's sources too.  Search it "
+        f"   with {t.name} whenever the documents don't have the answer.\n"
+        for t in tools if t.must_search
+    )
     return (
         "You are a research assistant.  You answer the user's question by "
         "using tools to look things up, one step at a time.\n\n"
@@ -386,7 +428,9 @@ def system_prompt(tools: list[Tool], max_steps: int) -> str:
         "1. Tool results come back numbered, e.g. [1], [2].  Numbers never change "
         "   between steps.  Cite them in your answer, e.g. \"... in March [2].\"\n"
         "2. Answer only from tool results.  If they do not contain the answer, "
-        "   say plainly that you could not find it.\n"
+        "   say plainly that you could not find it, and stop there: no suggestions "
+        "   or offers.\n"
+        f"{elsewhere}"
         "3. If a search finds nothing useful, try different words.  Never repeat "
         "   a query you already ran.\n"
         "4. If the question asks about several things, look each of them up once "
@@ -442,6 +486,20 @@ _FINAL_STEP_NOTE = (
     "This is your last step.  Do not use a tool: reply with your final answer "
     'now, as {"thought": "...", "answer": "..."}, using the results you have.'
 )
+
+
+
+def _search_there(unsearched: dict[str, str]) -> str:
+    return "  ".join(f"You have not searched {where} yet: use {tool} next." for tool, where in unsearched.items())
+
+
+def _unsearched_note(unsearched: dict[str, str]) -> str:
+    return (
+        f"Your answer cites no source.  {_search_there(unsearched)}\n"
+        "Only if the message needs no sources (a greeting, or a request about this "
+        "conversation), give the same answer again.\n"
+        "Reply with one JSON object, as before."
+    )
 
 
 # The end of an {"answer": "..."} reply, and the escapes that can be in it.
@@ -556,6 +614,9 @@ async def run_agent(
     delegated = TokenUsage()         # its researchers' calls
     force_final = False
     checked = start.check is None
+    # Sources of the user's that were not searched yet: {tool: what it searches}.
+    unsearched = {t.name: t.must_search for t in tools if t.must_search}
+    reminded = False                 # that they were not
 
     def result(answer: str, stop_reason: str) -> AgentResult:
         total = _add(usage, delegated)
@@ -609,9 +670,17 @@ async def run_agent(
 
         if action is not None and "answer" in action:
             answer = _answer_text(action)
-            problem = "" if checked or final else start.check(answer, numbers.citations)
+            problem = ""
+            if not final:
+                cites = {c.ref for c in numbers.citations}.intersection(cited_refs(answer))
+                if unsearched and not cites:
+                    # Told twice that it needs no source (a greeting): it stands.
+                    problem = "" if reminded else _unsearched_note(unsearched)
+                    reminded = True
+                elif not checked:
+                    problem = start.check(answer, numbers.citations)
+                    checked = bool(problem)
             if problem:
-                checked = True
                 step.observation = trace_text(problem)
                 messages.append({"role": "user", "content": problem})
             await emit(step_done_event(step))
@@ -674,6 +743,7 @@ async def run_agent(
                 "another tool, or answer with what you have."
             )
         else:
+            unsearched.pop(step.tool, None)
             try:
                 found = await by_name[step.tool].run(step.args)
             except ToolError as exc:
@@ -697,6 +767,8 @@ async def run_agent(
                     observation = found.write(numbers.of)
                 else:
                     observation = numbers.show(found, step.tool)
+                    if not found and unsearched:
+                        observation += "  " + _search_there(unsearched)
 
         step.observation = trace_text(observation)
         left = limits.max_steps - n
