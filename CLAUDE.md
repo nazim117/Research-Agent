@@ -186,7 +186,13 @@ reply rather than a provider's native tool calling, so it works with every
 backend `llm.py` supports. Tools: `search_documents`
 (`chat_pipeline.retrieve_documents`, the document half of `retrieve`, split
 out so both share it) and, when the request sets `web_search: true`,
-mcp-server's `web_search`. Limits: `RESEARCH_MAX_STEPS` (the last step is
+`web_search` and `read_page`. `read_page` (`web_pages.py` has its helpers)
+fetches a page through mcp-server's `web_fetch`, extracts the main text and
+returns it in parts of `RESEARCH_PAGE_CHARS`, cut into passages so a citation
+points at a paragraph. It opens only URLs that `web_search` returned in this
+run or that the user typed (`UrlAllowlist`): a URL the model composes could
+carry private text out of the project. Keep that check in code, not in the
+prompt. Limits: `RESEARCH_MAX_STEPS` (the last step is
 told to answer), `RESEARCH_MAX_TOKENS` (token budget across calls) and
 `RESEARCH_MAX_COST_USD` (only with `LLM_INPUT/OUTPUT_PRICE_PER_MILLION` set).
 Budgets are checked after each call, and the final step is forced early when
@@ -221,7 +227,7 @@ snapshot diff. The fixture is force-added because `.gitignore` ignores
 `projects.py`, `memory.py` (conversation history), `vectors.py` (Qdrant wrapper
 + project filtering), `embeddings.py`, `rag.py` (chunk/ingest/retrieve, plus
 the swappable `Chunker` / `Retriever` protocols), `chat_pipeline.py` (the
-`/chat` steps above), `agent.py` (the `/research` loop), `llm.py` (provider
+`/chat` steps above), `agent.py` (the `/research` loop), `web_pages.py` (`read_page` helpers), `llm.py` (provider
 dispatch, plus the `LLM_MAX_TOKENS` / `LLM_TIMEOUT_S` limits), `transcript.py`, `flashcards.py`,
 `document_state.py`, `briefing.py` / `standup.py` (LLM-generated summaries),
 `extractors.py`, `ollama_models.py`, `env_config.py`, `health.py`,
@@ -234,6 +240,9 @@ dispatches by name (`internal/tools/registry.go`): `web_search`, `web_fetch`,
 `file_read/write/list`, `memory_*`, `http_request`. `web.go`'s `web_search`
 dispatches SearXNG (if `SEARXNG_BASE_URL` set) → Brave (if
 `BRAVE_SEARCH_API_KEY` set) → scraping `lite.duckduckgo.com` as a last resort.
+`web_fetch` connects to public addresses only (`fetch_guard.go` checks every
+dialled IP, redirects included) and ignores `HTTP_PROXY`; `http_request` has
+no such guard, so never offer it to a model that reads untrusted text.
 The mcp-server has its own OTEL tracing (`internal/observability/`),
 independent of chat-agent, which has no tracing/metrics.
 

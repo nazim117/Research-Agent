@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     research_max_steps: int = 6
     research_max_tokens: int = 60_000
     research_max_cost_usd: float = 0.0
+    # How much of a web page the agent's read_page tool returns at a time, in
+    # characters (12,000 is about 3,000 tokens).  It can ask for the next part.
+    research_page_chars: int = 12_000
 
     # Path to the SQLite database file.  In Docker this is usually a mounted volume
     # (e.g. /data/chat.db) so the data survives container restarts.

@@ -243,7 +243,7 @@ async def test_production_tools_scope_search_to_the_project():
     assert seen == [("proj-1", "q", {"hidden.md"})]
 
     assert [t.name for t in agent.production_tools(deps, "proj-1", web=True)] == [
-        "search_documents", "web_search",
+        "search_documents", "web_search", "read_page",
     ]
 
 
@@ -286,3 +286,4 @@ async def test_research_route_end_to_end():
     assert seen == [("p1", "launch")]
     assert "4 steps" in llm.calls[0][0]["content"], "max_steps is capped by the setting"
     assert "web_search" not in llm.calls[0][0]["content"], "web is off unless requested"
+    assert "read_page" not in llm.calls[0][0]["content"]
