@@ -110,7 +110,8 @@ class DeepResult:
     report: str                     # "" only when stop_reason is "failed"
     # Why it stopped researching:
     # complete (no gaps left) | nothing_new (the last round found no new
-    # passage) | max_rounds | budget | llm_error (the gap check failed) |
+    # passage) | search_failed (web search is down and nothing was found) |
+    # max_rounds | budget | llm_error (the gap check failed) |
     # failed (no report)
     stop_reason: str
     citations: list[Citation]       # what [N] in the report refers to
@@ -553,12 +554,22 @@ async def _write_report(
     return report, uncited
 
 
+def _search_errors(findings: list[Finding]) -> list[str]:
+    """What the search engine said when it failed, each message once."""
+    return list(dict.fromkeys(
+        s.error for f in findings for s in f.steps
+        if s.tool == "web_search" and (s.error or "").startswith("web search failed")
+    ))
+
+
 def _nothing_found(findings: list[Finding], web: bool) -> str:
     """The report when there is not one passage to cite.  Written by code: an
     LLM with no sources could only fill it from its own memory."""
     where = "the project's documents or on the web" if web else "the project's documents"
     asked = "\n".join(f"- {f.question}" for f in findings)
-    return f"## {OPEN_QUESTIONS}\n\nNothing was found in {where} that answers this.  Searched for:\n\n{asked}"
+    # A broken search is no evidence that the web has no answer.
+    broken = "".join(f"\n\nWarning: {e}" for e in _search_errors(findings))
+    return f"## {OPEN_QUESTIONS}\n\nNothing was found in {where} that answers this.{broken}\n\nSearched for:\n\n{asked}"
 
 
 async def run_deep_research(
@@ -602,6 +613,9 @@ async def run_deep_research(
             break
         if round_ == limits.max_rounds or not any(f.answer or f.citations for f in findings):
             break
+        if _search_errors(findings) and not _passages(findings):
+            stop_reason = "search_failed"
+            break
         if round_ > 1 and _passages(findings) <= before:
             # The follow-ups only led back to what was known.  Decided here,
             # because an LLM asked for gaps nearly always finds one more.
@@ -622,10 +636,7 @@ async def run_deep_research(
     for f in findings:
         if f.error:
             warnings.append(f"no answer to {f.question!r}: {f.error}")
-    warnings += dict.fromkeys(
-        s.error for f in findings for s in f.steps
-        if s.tool == "web_search" and (s.error or "").startswith("web search failed")
-    )
+    warnings += _search_errors(findings)
 
     citations, findings = merge_findings(findings, budget.evidence_chars())
     uncited: list[str] = []

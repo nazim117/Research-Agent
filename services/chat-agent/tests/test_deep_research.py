@@ -239,8 +239,12 @@ async def test_a_blocked_web_search_is_reported_once():
         return json.dumps({"tool": "web_search", "args": {"query": "x"}}) if step == 1 else None
 
     web = Tool("web_search", "web_search", blocked)
-    r = await run_deep_research(QUESTION, [search_tool(), web], fake_llm(research=research))
+    llm = fake_llm(research=research)
+    r = await run_deep_research(QUESTION, [search_tool(), web], llm)
     assert r.warnings == ["web search failed: SearXNG: blocked"]
+    # Nothing found and no way to search: no second round, and the report says why.
+    assert (r.stop_reason, llm.calls["gap"]) == ("search_failed", [])
+    assert "Warning: web search failed: SearXNG: blocked" in r.report
 
 
 async def test_a_busy_provider_is_tried_again(monkeypatch):
