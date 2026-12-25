@@ -80,30 +80,10 @@ jobs:
       # Tests that require Ollama (embeddings, RAG, LLM) detect the missing
       # service via the ollama_up fixture and skip themselves automatically.
 
-      # Build and start the mcp-server (no vendor credentials — Jira/GitHub
-      # tools will return isError=true, which is exactly the path we test).
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.23'
-          cache-dependency-path: services/mcp-server/go.sum
-
-      - name: Start mcp-server
-        run: go run ./cmd/server/main.go &
-        working-directory: services/mcp-server
-        env:
-          PORT: 8083
-
-      - name: Wait for mcp-server to be ready
-        run: |
-          for i in $(seq 1 15); do
-            curl -sf http://localhost:8083/health && break || sleep 2
-          done
-
       - name: Run integration tests
         env:
           QDRANT_URL: http://localhost:6333
           OLLAMA_BASE_URL: http://localhost:11434
-          MCP_BASE_URL: http://localhost:8083
           DEEPSEEK_API_KEY: dummy-key-for-ci
         # Tests that cannot reach a service skip themselves — no hard failures
         # from missing infrastructure.

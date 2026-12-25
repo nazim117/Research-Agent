@@ -35,22 +35,26 @@
       {
         "ref": 1,
         "source": "notes.md",
-        "chunk_index": 0
+        "chunk_index": 0,
+        "text": "Decision: extend session cookie TTL to 24h."
       },
       {
         "ref": 2,
         "source": "standup.md",
-        "chunk_index": 3
+        "chunk_index": 3,
+        "text": "Alex owns the login fix; ETA Friday."
       },
       {
         "ref": 3,
         "source": "https://example.com/auth-2-1",
-        "chunk_index": 0
+        "chunk_index": 0,
+        "text": "Auth lib 2.1 release notes\nFixes cookie expiry handling."
       },
       {
         "ref": 4,
         "source": "https://example.com/issues/42",
-        "chunk_index": 0
+        "chunk_index": 0,
+        "text": "Issue #42: login loop\nClosed by PR #57."
       }
     ]
   },
@@ -88,12 +92,9 @@
       ]
     ],
     [
-      "mcp.call",
       "web_search",
-      {
-        "query": "What did we decide about the login bug, and is there a fix upstream?",
-        "limit": 5
-      }
+      "What did we decide about the login bug, and is there a fix upstream?",
+      5
     ],
     [
       "llm",
@@ -104,7 +105,8 @@
       "proj-golden",
       "sess-golden",
       "user",
-      "What did we decide about the login bug, and is there a fix upstream?"
+      "What did we decide about the login bug, and is there a fix upstream?",
+      null
     ],
     [
       "vstore.upsert",
@@ -125,7 +127,33 @@
       "proj-golden",
       "sess-golden",
       "assistant",
-      "We decided to extend the cookie TTL [1]; a fix shipped upstream [3]."
+      "We decided to extend the cookie TTL [1]; a fix shipped upstream [3].",
+      [
+        {
+          "ref": 1,
+          "source": "notes.md",
+          "chunk_index": 0,
+          "text": "Decision: extend session cookie TTL to 24h."
+        },
+        {
+          "ref": 2,
+          "source": "standup.md",
+          "chunk_index": 3,
+          "text": "Alex owns the login fix; ETA Friday."
+        },
+        {
+          "ref": 3,
+          "source": "https://example.com/auth-2-1",
+          "chunk_index": 0,
+          "text": "Auth lib 2.1 release notes\nFixes cookie expiry handling."
+        },
+        {
+          "ref": 4,
+          "source": "https://example.com/issues/42",
+          "chunk_index": 0,
+          "text": "Issue #42: login loop\nClosed by PR #57."
+        }
+      ]
     ],
     [
       "embed",

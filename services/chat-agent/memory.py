@@ -18,6 +18,8 @@
 #   A composite index lets SQLite jump straight to the exact (project,session)
 #   block on disk.  Matters more as the table grows.
 
+import json
+
 import aiosqlite
 
 
@@ -43,10 +45,18 @@ class ConversationStore:
                     session_id TEXT    NOT NULL,
                     role       TEXT    NOT NULL,
                     content    TEXT    NOT NULL,
-                    created_at TEXT    DEFAULT (datetime('now'))
+                    created_at TEXT    DEFAULT (datetime('now')),
+                    citations  TEXT
                 )
                 """
             )
+            # Databases created before citations were saved lack the column.
+            # Adding a nullable column is compatible, so it is done in place:
+            # bumping SCHEMA_VERSION instead would wipe every conversation.
+            cursor = await db.execute("PRAGMA table_info(messages)")
+            columns = {row[1] for row in await cursor.fetchall()}
+            if "citations" not in columns:
+                await db.execute("ALTER TABLE messages ADD COLUMN citations TEXT")
             # Composite index — every read filters on (project_id, session_id)
             # so the index order matches the WHERE clause exactly.
             await db.execute(
@@ -74,6 +84,7 @@ class ConversationStore:
         session_id: str,
         role: str,
         content: str,
+        citations: list[dict] | None = None,
     ) -> None:
         """Insert one message into the store.
 
@@ -84,14 +95,21 @@ class ConversationStore:
             session_id: Arbitrary string that groups messages into a conversation.
             role:       'user' or 'assistant'.
             content:    The message text.
+            citations:  What an assistant reply could cite, stored as JSON next
+                        to it.  A copy of the passages, not a pointer to them,
+                        so an old answer still shows what the model read after
+                        the document is re-ingested or deleted.
         """
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute(
                 """
-                INSERT INTO messages (project_id, session_id, role, content)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO messages (project_id, session_id, role, content, citations)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (project_id, session_id, role, content),
+                (
+                    project_id, session_id, role, content,
+                    json.dumps(citations) if citations else None,
+                ),
             )
             await db.commit()
 
@@ -112,15 +130,27 @@ class ConversationStore:
         Why a limit?  Sending thousands of old messages would overflow the model's
         context window and cost more tokens.  20 messages covers most conversations.
         """
+        rows = await self.history_with_citations(project_id, session_id, limit)
+        # Drop citations: these dicts go to the LLM API as they are.
+        return [{"role": r["role"], "content": r["content"]} for r in rows]
+
+    async def history_with_citations(
+        self,
+        project_id: str,
+        session_id: str,
+        limit: int = 20,
+    ) -> list[dict]:
+        """Like history(), plus each message's saved "citations" ([] if none).
+        For showing a conversation to the user, not for prompting."""
         async with aiosqlite.connect(self.db_path) as db:
             # Fetch the last N rows by id descending, then reverse to get
             # chronological order.  Filter by BOTH project_id and session_id —
             # the composite index handles this efficiently.
             cursor = await db.execute(
                 """
-                SELECT role, content
+                SELECT role, content, citations
                 FROM (
-                    SELECT role, content, id
+                    SELECT role, content, citations, id
                     FROM messages
                     WHERE project_id = ? AND session_id = ?
                     ORDER BY id DESC
@@ -132,5 +162,11 @@ class ConversationStore:
             )
             rows = await cursor.fetchall()
 
-        # Convert tuples to the dict shape the LLM client expects.
-        return [{"role": row[0], "content": row[1]} for row in rows]
+        return [
+            {
+                "role": row[0],
+                "content": row[1],
+                "citations": json.loads(row[2]) if row[2] else [],
+            }
+            for row in rows
+        ]

@@ -53,6 +53,7 @@ import chat_pipeline
 import env_config
 import rag
 import standup
+import web_tools
 from config import settings
 from document_state import DocumentStateStore
 from embeddings import embed
@@ -61,7 +62,6 @@ from extractors import extract_file, extract_url
 from flashcards import FlashcardStore, generate_candidates, schedule_review
 from health import check_detailed_health
 from llm import chat, chat_with_usage, validate_llm_config
-from mcp_client import MCPClient, MCPError
 from memory import ConversationStore
 from ollama_models import list_models, stream_pull
 from projects import SCHEMA_VERSION, Project, ProjectStore
@@ -80,14 +80,6 @@ vstore = VectorStore(url=settings.qdrant_url)
 transcript_store = TranscriptStore(settings.sqlite_path)
 document_state_store = DocumentStateStore(settings.sqlite_path)
 flashcard_store = FlashcardStore(settings.sqlite_path)
-
-# Shared MCPClient — the gateway to mcp-server's tools (web search, etc.).
-# Credentials (e.g. BRAVE_SEARCH_API_KEY) live on the mcp-server; this
-# service never reads them.
-_mcp = MCPClient(
-    base_url=settings.mcp_base_url,
-    timeout=settings.mcp_timeout_s,
-)
 
 # nomic-embed-text always produces 768-dimensional vectors.
 # This must match the dimension used when the Qdrant collections were created.
@@ -163,7 +155,7 @@ def _check_origin(request: Request) -> None:
     to gate sensitive routes. This is a narrower, explicit allowlist check
     instead: requests with no Origin header (server-to-server calls, curl,
     tests) are allowed through; only a present-but-unrecognized Origin is
-    rejected. Mirrors mcp-server's checkOrigin (cmd/server/main.go).
+    rejected.
     """
     origin = request.headers.get("origin")
     if not origin:
@@ -247,22 +239,17 @@ class Citation(BaseModel):
     ref: int  # 1-based reference number matching [N] in the reply text.
     source: str  # The source label (e.g. "notes.md") — or a URL for web results.
     chunk_index: int  # Position of this chunk in the original document (0-based); 0 for web results.
+    text: str  # The passage given to the LLM; title + snippet for web results.
 
 
 class ResearchRequest(BaseModel):
     project_id: str
     message: str
-    # Offer the agent the web_search tool.  The user decides whether the web
-    # is allowed; the agent decides whether to use it.
+    # Offer the agent the web tools: web_search and read_page.  The user decides
+    # whether the web is allowed; the agent decides whether to use it.
     web_search: bool = False
     # Lower the step limit for this request (cannot exceed RESEARCH_MAX_STEPS).
     max_steps: int | None = Field(default=None, ge=1)
-
-
-class ResearchCitation(BaseModel):
-    ref: int
-    source: str
-    chunk_index: int
 
 
 class ResearchStep(BaseModel):
@@ -279,7 +266,7 @@ class ResearchStep(BaseModel):
 class ResearchResponse(BaseModel):
     answer: str  # "" when the loop stopped without one (see stop_reason)
     stop_reason: str  # answered | max_steps | budget | llm_error
-    citations: list[ResearchCitation]
+    citations: list[Citation]
     steps: list[ResearchStep]  # the trace: what the agent did at each step
     prompt_tokens: int
     completion_tokens: int
@@ -294,7 +281,9 @@ class ChatResponse(BaseModel):
 
 class HistoryMessageOut(BaseModel):
     role: str     # "user" or "assistant".
-    content: str  # The message text (citations are not persisted).
+    content: str  # The message text.
+    # Empty for user messages and for replies saved before citations were stored.
+    citations: list[Citation] = []
 
 
 class IngestRequest(BaseModel):
@@ -449,12 +438,12 @@ async def health():
 
 @app.get("/health/detailed")
 async def health_detailed():
-    """Aggregate reachability for Ollama, Qdrant, Docker, and mcp-server.
+    """Aggregate reachability for Ollama, Qdrant, embeddings, Docker, and web search.
 
     Each dependency is probed independently — one being down never masks or
-    delays the others' status.  Docker and mcp-server are optional.
+    delays the others' status.  Docker and web search are optional.
     """
-    return await check_detailed_health(settings, _mcp)
+    return await check_detailed_health(settings)
 
 
 @app.get("/models")
@@ -524,44 +513,19 @@ class EnvVarUpdateRequest(BaseModel):
 
 @app.get("/config/env", dependencies=[Depends(_check_origin)])
 async def get_config_env():
-    """Combined env var state for the Settings UI's Advanced tab: this
-    service's own vars plus mcp-server's (proxied). Secrets are never
-    returned in full — see env_config.list_env_vars and mcp-server's
-    Registry.EnvVars.
-
-    mcp-server's portion is an independent, separately-failable probe —
-    same principle as health.check_detailed_health's per-dependency
-    isolation — so an unreachable mcp-server never blocks display/editing
-    of this service's own vars (OPENAI_API_KEY, LLM_PROVIDER, ...), which
-    have nothing to do with it.
+    """Env var state for the Settings UI's Advanced tab. Secrets are never
+    returned in full — see env_config.list_env_vars.
     """
-    local_vars = env_config.list_env_vars()
-    try:
-        remote_vars = await _mcp.get_env_vars()
-        mcp_error = None
-    except MCPError as exc:
-        remote_vars = []
-        mcp_error = str(exc)
-    return {"vars": local_vars + remote_vars, "mcp_error": mcp_error}
+    return {"vars": env_config.list_env_vars()}
 
 
 @app.put("/config/env/{key}", dependencies=[Depends(_check_origin)])
 async def put_config_env(key: str, req: EnvVarUpdateRequest):
-    """Write one env var. Keys owned by this service are written locally;
-    everything else is proxied to mcp-server, the only process allowed to
-    hold web-search credentials — this service never persists or logs
-    those values, only forwards them.
-    """
-    if key in env_config.OWNED_KEYS:
-        try:
-            env_config.set_env_var(key, req.value)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-    else:
-        try:
-            await _mcp.set_env_var(key, req.value)
-        except MCPError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    """Write one of the env vars env_config allows; any other key is a 400."""
+    try:
+        env_config.set_env_var(key, req.value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True}
 
 
@@ -1022,7 +986,7 @@ async def post_chat(req: ChatRequest) -> ChatResponse:
     return ChatResponse(
         reply=turn.reply,
         citations=[
-            Citation(ref=c.ref, source=c.source, chunk_index=c.chunk_index)
+            Citation(ref=c.ref, source=c.source, chunk_index=c.chunk_index, text=c.text)
             for c in turn.citations
         ],
     )
@@ -1097,7 +1061,10 @@ def _research_setup(req: ResearchRequest):
         input_price_per_million=settings.llm_input_price_per_million,
         output_price_per_million=settings.llm_output_price_per_million,
     )
-    tools = agent.production_tools(_chat_deps(), req.project_id, web=req.web_search)
+    tools = agent.production_tools(
+        _chat_deps(), req.project_id, web=req.web_search,
+        question=req.message, page_chars=settings.research_page_chars,
+    )
     return tools, chat_with_usage, limits
 
 
@@ -1111,7 +1078,7 @@ def _research_response(req: ResearchRequest, result: agent.AgentResult) -> Resea
         answer=result.answer,
         stop_reason=result.stop_reason,
         citations=[
-            ResearchCitation(ref=c.ref, source=c.source, chunk_index=c.chunk_index)
+            Citation(ref=c.ref, source=c.source, chunk_index=c.chunk_index, text=c.text)
             for c in result.citations
         ],
         steps=[ResearchStep(**agent.step_to_dict(s)) for s in result.steps],
@@ -1126,7 +1093,7 @@ def _chat_deps() -> chat_pipeline.ChatDeps:
     """Build the /chat pipeline's dependencies from this module's globals.
 
     Built per request (not once at import) so tests that patch main.embed,
-    main.store, main.vstore, main._mcp, main.chat_with_usage, etc. are seen.
+    main.store, main.vstore, main.web_tools, main.chat_with_usage, etc. are seen.
     """
     return chat_pipeline.ChatDeps(
         store=store,
@@ -1138,7 +1105,8 @@ def _chat_deps() -> chat_pipeline.ChatDeps:
             score_threshold=settings.rag_score_threshold,
         ),
         llm=chat_with_usage,
-        mcp=_mcp,
+        web_search=web_tools.web_search,
+        web_fetch=web_tools.web_fetch,
         document_state_store=document_state_store,
         memory_collection=settings.qdrant_collection,
         memory_k=settings.memory_search_k,
@@ -1156,12 +1124,12 @@ async def get_history(
 
     Lets the dashboard restore the conversation on page load instead of
     starting blank — messages are already durably stored in SQLite by
-    /chat (store.append), this just exposes them for reading. Citations are
-    not persisted, so replayed assistant messages won't show their sources.
+    /chat (store.append), this just exposes them for reading, along
+    with the citations saved next to each assistant reply.
     """
     await _require_project(project_id)
-    rows = await store.history(project_id, session_id, limit=limit)
-    return [HistoryMessageOut(role=r["role"], content=r["content"]) for r in rows]
+    rows = await store.history_with_citations(project_id, session_id, limit=limit)
+    return [HistoryMessageOut(**r) for r in rows]
 
 
 @app.get("/memory/search", response_model=list[MemoryHit])

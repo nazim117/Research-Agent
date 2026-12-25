@@ -202,13 +202,8 @@ export async function testEmbeddingsConnection() {
   return { ok: embeddings.status === 'ok', message: embeddings.detail };
 }
 
-// Env vars owned by chat-agent and mcp-server (proxied), merged into one
-// list. Secret values are never returned in full — only `configured` +
-// a masked `hint` (see services/chat-agent/env_config.py and
-// services/mcp-server/internal/tools/registry.go's EnvVars/EnvVarOut).
-// `mcp_error` is set (and mcp-server's vars omitted) when mcp-server is
-// unreachable — this service's own vars are still returned, never blocked
-// by that unrelated dependency being down.
+// The env vars Settings may edit. Secret values are never returned in full —
+// only `configured` + a masked `hint` (see services/chat-agent/env_config.py).
 export async function listEnvVars() {
   return request('GET', '/config/env');
 }

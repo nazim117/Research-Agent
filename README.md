@@ -6,10 +6,9 @@ transcripts, and retrieves relevant context with RAG in a private project
 knowledge base.
 
 The current active architecture is centered on the FastAPI `chat-agent`
-service, backed by the Go `mcp-server` for web search and other outbound
-tool calls. The original "cost-aware AI agent execution engine" that this
+service. The original "cost-aware AI agent execution engine" that this
 repository started as (`agent-executor`, `policy-engine`, `gateway`) has been
-removed; it is not part of the active Research Agent runtime.
+removed, and so has the Go `mcp-server` that used to run the web tools.
 
 ## What It Does
 
@@ -42,8 +41,7 @@ flowchart LR
   ChatAgent --> Embeddings["Embeddings service (TEI) :8082"]
   ChatAgent --> Ollama["Ollama chat (optional, local)"]
   ChatAgent --> LLM["Cloud chat provider (optional)"]
-  ChatAgent --> MCP["Go mcp-server :8083"]
-  MCP --> SearXNG["SearXNG web search :8085"]
+  ChatAgent --> SearXNG["SearXNG web search :8085"]
   ChatAgent --> Web["YouTube/Wikipedia/URLs"]
 ```
 
@@ -55,8 +53,7 @@ natively for hot reload during development (see [Quick Start](#quick-start)):
 
 | Container | Path | Responsibility |
 |---|---|---|
-| chat-agent | `services/chat-agent/` | FastAPI backend for projects, chat, RAG, memory, and transcript processing |
-| mcp-server | `services/mcp-server/` | Go service that holds vendor credentials (e.g. Brave Search) and proxies outbound tool calls — chat-agent calls this, never the vendor APIs directly |
+| chat-agent | `services/chat-agent/` | FastAPI backend for projects, chat, RAG, memory, web search, and transcript processing |
 | qdrant | Docker image `qdrant/qdrant` | Vector database for conversation and document embeddings |
 | embeddings | Docker image `ghcr.io/huggingface/text-embeddings-inference` | Bundled, purpose-built embedding server (BAAI/bge-base-en-v1.5) — always used for RAG/memory, regardless of which chat provider is active |
 | searxng | Docker image `searxng/searxng` | Self-hosted web search backend for the agent's optional web-search toggle — no API key required |
@@ -80,14 +77,10 @@ services/
     transcript.py           Transcript extraction and structured SQLite storage
     briefing.py             Project briefing assembler
     extractors.py           File, audio, YouTube, Wikipedia, and generic URL extraction
-    mcp_client.py           HTTP client for the mcp-server tool-call API
+    web_tools.py            web_search (SearXNG/Brave/DuckDuckGo) and web_fetch
+    fetch_guard.py          Keeps web_fetch off private network addresses
     request_context.py      Per-request correlation id (contextvar)
     tests/                  pytest coverage for core backend behaviour
-
-  mcp-server/
-    cmd/server/main.go      Entry point
-    internal/mcp/           Tool-call HTTP server (GET /tools, POST /tools/call)
-    internal/tools/         web.go, files.go, memory.go, http.go — one file per tool integration
 
 clients/
   dashboard/
@@ -239,8 +232,8 @@ hand-editing `.env` — see [Quick Start](#quick-start).
 | `OPENAI_MODEL` | empty | Model name for the OpenAI-compatible chat backend |
 | `OPENAI_PROVIDER_LABEL` | `openai-compatible` | Name used in error messages |
 | `EMBEDDINGS_BASE_URL` | `http://localhost:8082` | The bundled embeddings service (see `docker-compose.yml`'s `embeddings` service). Not user-configurable beyond the URL — the model it serves is fixed at deploy time; changing it after documents exist would invalidate everything already embedded |
-| `SEARXNG_BASE_URL` | empty | Bundled SearXNG web-search backend (see `docker-compose.yml`'s `searxng` service); takes precedence over `BRAVE_SEARCH_API_KEY` when set |
-| `BRAVE_SEARCH_API_KEY` | empty | Alternative web-search backend if you'd rather use Brave than SearXNG |
+| `SEARXNG_BASE_URL` | empty (`http://localhost:8085` in `.env.example`) | Bundled SearXNG web-search backend (see `docker-compose.yml`'s `searxng` service); takes precedence over `BRAVE_SEARCH_API_KEY` when set |
+| `BRAVE_SEARCH_API_KEY` | empty | Alternative web-search backend if you'd rather use Brave than SearXNG. With neither set, search falls back to scraping DuckDuckGo |
 | `SQLITE_PATH` | `chat.db` | SQLite database path |
 | `PORT` | `8080` | FastAPI port |
 | `QDRANT_URL` | `http://localhost:6333` | Qdrant URL |
@@ -273,7 +266,7 @@ OPENAI_PROVIDER_LABEL=DeepSeek
 
 If you're on Windows, `scripts\start.cmd` does steps 0–3 below for you: it
 creates `.env` if missing, starts the Docker infra (Qdrant, embeddings,
-SearXNG, mcp-server), sets up chat-agent's virtualenv and the dashboard's
+SearXNG), sets up chat-agent's virtualenv and the dashboard's
 `node_modules` on first run, and opens both in their own windows with hot
 reload. Just double-click it (or run `scripts\start.ps1` from PowerShell),
 then open `http://localhost:5173`. Requires Python, Node.js/npm, and Docker
@@ -307,16 +300,14 @@ this step just gives you a file to edit. You can also skip editing `.env` by
 hand entirely and use the dashboard's Setup Wizard (step 3 below) or Settings
 page instead.
 
-### 1. Start infra: Qdrant, embeddings, web search, mcp-server
+### 1. Start infra: Qdrant, embeddings, web search
 
 ```bash
-docker compose up qdrant embeddings searxng mcp-server -d
+docker compose up qdrant embeddings searxng -d
 ```
 
 The first start downloads the embedding model (a few hundred MB) — give it a
-minute before moving on. `mcp-server` holds any web-search credentials (e.g.
-Brave); `chat-agent` calls it for all outbound tool operations, never the
-vendor APIs directly. Starting these four here — rather than the full
+minute before moving on. Starting these three here — rather than the full
 `docker compose up` — leaves `chat-agent` and `dashboard` to run locally with
 hot reload (steps 2–3), which is faster for development.
 
@@ -362,14 +353,7 @@ Chat-agent tests:
 ```bash
 cd services/chat-agent
 pytest                                          # unit tier (no infra needed)
-pytest tests/ -m integration                    # needs Qdrant/embeddings/mcp-server running; self-skips otherwise
-```
-
-mcp-server tests:
-
-```bash
-cd services/mcp-server
-go build ./... && go vet ./... && gofmt -l . && go test ./... -v
+pytest tests/ -m integration                    # needs Qdrant/embeddings/SearXNG running; self-skips otherwise
 ```
 
 Dashboard lint:
@@ -381,9 +365,6 @@ npm run lint
 
 ## Known Implementation Notes
 
-- `mcp-server` (Go, port 8083) is an **active** dependency — `chat-agent` routes
-  web search and other outbound tool calls through it. Always start it
-  alongside Qdrant.
 - `clients/dashboard/vite.config.js` proxies `/api` to `localhost:8080` for
   development (`npm run dev`, port 5173) — this is the only supported way to
   run the dashboard. The `dashboard` Docker Compose service's `nginx.conf` is
@@ -407,6 +388,8 @@ npm run lint
 - Web search defaults to a bundled, self-hosted SearXNG instance (no API key,
   no third party) and only runs when explicitly turned on for a message;
   Brave Search API is available as an opt-in alternative.
+- The research agent opens web pages only at public internet addresses, so a
+  link can't make it read services on your own network.
 - CORS is permissive because the active backend is intended to run on localhost.
 
 ## Active Scope
@@ -414,7 +397,6 @@ npm run lint
 Research Agent is the entire scope of this repository:
 
 - FastAPI chat-agent
-- Go mcp-server (web search gateway, and other outbound tool calls)
 - SQLite project and memory storage
 - Qdrant RAG/vector memory
 - Bundled embeddings service (Hugging Face Text Embeddings Inference)

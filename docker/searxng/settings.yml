@@ -2,7 +2,7 @@
 # (see ../../docker-compose.yml). SearXNG merges this over its own built-in
 # defaults via use_default_settings — we only need to override what a fresh
 # install ships with disabled: the JSON API (used by
-# services/mcp-server/internal/tools/web.go's searxngSearch).
+# services/chat-agent/web_tools.py's web_search).
 #
 # This is a local, single-user instance with no public exposure, so a fixed
 # secret_key checked into the repo is fine here — it is not protecting a

@@ -7,7 +7,6 @@ import { LLM_PROVIDER_OPTIONS } from '../../shared/llmProviderPresets.js';
 
 export default function AdvancedTab({ onDirtyChange, setToast }) {
   const [envVars, setEnvVars] = useState(null);
-  const [mcpError, setMcpError] = useState(null);
   const [edits, setEdits] = useState({}); // { [key]: draftValue }
   const [savingKey, setSavingKey] = useState(null);
   const [loadError, setLoadError] = useState(null);
@@ -17,10 +16,7 @@ export default function AdvancedTab({ onDirtyChange, setToast }) {
     setLoading(true);
     setLoadError(null);
     api.listEnvVars()
-      .then(({ vars, mcp_error }) => {
-        setEnvVars(vars);
-        setMcpError(mcp_error);
-      })
+      .then(({ vars }) => setEnvVars(vars))
       .catch((err) => setLoadError(err.message))
       .finally(() => setLoading(false));
   }
@@ -77,13 +73,6 @@ export default function AdvancedTab({ onDirtyChange, setToast }) {
         </div>
       )}
       {!envVars && !loadError && <p className="no-data">Loading...</p>}
-
-      {mcpError && (
-        <div className="wizard-warning mt-8" data-testid="settings-advanced-mcp-error">
-          Couldn't reach mcp-server — web-search settings are unavailable until
-          it's back: {mcpError}
-        </div>
-      )}
 
       {envVars && envVars.map((v) => (
         <EnvVarRow

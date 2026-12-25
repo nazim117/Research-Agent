@@ -41,8 +41,8 @@ def test_duplicate_chunks_are_deduplicated_and_numbered():
     ]
     p = build_prompt("q", SESSION, _ctx(doc_chunks=chunks))
     assert p.citations == [
-        PromptCitation(1, "a.md", 0),
-        PromptCitation(2, "c.md", 2),
+        PromptCitation(1, "a.md", 0, "same text"),
+        PromptCitation(2, "c.md", 2, "other text"),
     ]
     assert p.doc_chunk_count == 2
     knowledge = p.messages[0]["content"]
@@ -58,7 +58,7 @@ def test_web_results_continue_citation_numbering():
         web_results=web,
         web_search_requested=True,
     ))
-    assert p.citations[-1] == PromptCitation(2, "https://x.test", 0)
+    assert p.citations[-1] == PromptCitation(2, "https://x.test", 0, "T\nS")
     assert "[2] T — https://x.test\nS" in p.messages[1]["content"]
 
 
@@ -129,7 +129,7 @@ def _deps(llm) -> tuple[ChatDeps, list]:
     log: list = []
     store = AsyncMock()
     store.history.return_value = []
-    store.append.side_effect = lambda *a: log.append(("append", a[2]))
+    store.append.side_effect = lambda *a, **kw: log.append(("append", a[2]))
     vstore = AsyncMock()
     vstore.search.return_value = []
     vstore.upsert.side_effect = lambda *a, **kw: log.append(("upsert", kw["payload"]["role"]))
@@ -139,7 +139,7 @@ def _deps(llm) -> tuple[ChatDeps, list]:
     doc_state.get_disabled_sources.return_value = set()
     deps = ChatDeps(
         store=store, vstore=vstore, embed=AsyncMock(return_value=[0.0]),
-        retriever=retriever, llm=llm, mcp=AsyncMock(),
+        retriever=retriever, llm=llm, web_search=AsyncMock(), web_fetch=AsyncMock(),
         document_state_store=doc_state, memory_collection="conversations",
         memory_k=5, memory_threshold=0.5,
     )
@@ -161,15 +161,6 @@ async def test_run_chat_writes_nothing_if_llm_fails():
     with pytest.raises(RuntimeError):
         await run_chat(deps, "p", SESSION, "q")
     assert log == []
-
-
-@pytest.mark.asyncio
-async def test_run_chat_web_search_with_null_results():
-    """mcp-server used to send "results": null when a search found nothing."""
-    deps, _ = _deps(AsyncMock(return_value=LLMResult(text="answer")))
-    deps.mcp.call.return_value = {"query": "q", "count": 0, "results": None}
-    turn = await run_chat(deps, "p", SESSION, "q", web_search=True)
-    assert turn.reply == "answer" and turn.context.web_results == []
 
 
 # ─── FixedSizeChunker / DenseRetriever ────────────────────────────────────────

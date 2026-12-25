@@ -12,7 +12,8 @@ import env_config
 
 
 @pytest.fixture(autouse=True)
-def _clean_env(monkeypatch):
+def _clean_env(monkeypatch, tmp_path):
+    monkeypatch.setattr(env_config, "DEFAULT_ENV_PATH", tmp_path / "default.env")
     for spec in env_config.OWNED_VARS:
         monkeypatch.delenv(spec["key"], raising=False)
 
@@ -37,6 +38,17 @@ def test_list_env_vars_shows_full_value_for_non_secret(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "ollama")
     rows = {row["key"]: row for row in env_config.list_env_vars()}
     assert rows["LLM_PROVIDER"]["hint"] == "ollama"
+
+
+def test_list_env_vars_sees_the_env_file_but_the_environment_wins(monkeypatch):
+    env_config.DEFAULT_ENV_PATH.write_text(
+        "SEARXNG_BASE_URL=http://from-file:1\nBRAVE_SEARCH_API_KEY=xxxxxxxx1234\n"
+    )
+    monkeypatch.setenv("SEARXNG_BASE_URL", "http://from-env:2")
+    rows = {row["key"]: row for row in env_config.list_env_vars()}
+    assert rows["SEARXNG_BASE_URL"]["hint"] == "http://from-env:2"
+    assert rows["BRAVE_SEARCH_API_KEY"]["hint"] == "…1234"
+    assert "xxxxxxxx1234" not in str(rows)
 
 
 def test_set_env_var_rejects_unknown_key(tmp_path):

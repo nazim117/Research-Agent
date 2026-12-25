@@ -3,10 +3,7 @@
 # Mirrors the README's "Quick Start" steps exactly, just automated:
 #   1. Copy .env.example -> .env if it doesn't exist yet (every var has a
 #      working default; this just gives you a file to edit later).
-#   2. Start the Docker-based infra: qdrant, embeddings, searxng, mcp-server.
-#      (mcp-server runs in Docker here for zero-Go-toolchain convenience --
-#      if you're actively developing mcp-server itself, run it natively via
-#      "go run ./cmd/server" instead, same as the VS Code "Run All" task.)
+#   2. Start the Docker-based infra: qdrant, embeddings, searxng.
 #   3. Start chat-agent natively in its own window (hot reload via --reload).
 #   4. Start the dashboard natively in its own window (hot reload via Vite).
 #
@@ -27,8 +24,8 @@ if (-not (Test-Path $envPath)) {
 }
 
 # 2. Docker infra
-Write-Host "`nStarting Docker infra: qdrant, embeddings, searxng, mcp-server..." -ForegroundColor Cyan
-docker compose up qdrant embeddings searxng mcp-server -d
+Write-Host "`nStarting Docker infra: qdrant, embeddings, searxng..." -ForegroundColor Cyan
+docker compose up qdrant embeddings searxng -d
 if ($LASTEXITCODE -ne 0) {
     Write-Host "docker compose failed - is Docker Desktop running? Continuing anyway in case you're running these services another way." -ForegroundColor Red
 }
@@ -64,7 +61,6 @@ Start-Process powershell -ArgumentList @(
 Write-Host "`nResearch Agent is starting up:" -ForegroundColor Green
 Write-Host "  Dashboard:  http://localhost:5173  (first run opens the Setup Wizard)"
 Write-Host "  chat-agent: http://localhost:8090"
-Write-Host "  mcp-server: http://localhost:8083"
 Write-Host "  qdrant:     http://localhost:6333"
 Write-Host "  embeddings: http://localhost:8082  (first run downloads its model, ~1 min)"
 Write-Host "  searxng:    http://localhost:8085"

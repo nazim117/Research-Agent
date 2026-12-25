@@ -5,7 +5,6 @@ const SERVICE_LABELS = {
   qdrant: 'Qdrant',
   embeddings: 'Embeddings',
   docker: 'Docker',
-  mcp_server: 'mcp-server',
   web_search: 'Web search',
 };
 
@@ -14,7 +13,6 @@ const DOCS_LINKS = {
   qdrant: 'https://qdrant.tech/documentation/quick-start/',
   embeddings: 'https://github.com/huggingface/text-embeddings-inference',
   docker: 'https://docs.docker.com/desktop/',
-  mcp_server: 'https://github.com',
   web_search: 'https://docs.searxng.org/admin/installation-docker.html',
 };
 
