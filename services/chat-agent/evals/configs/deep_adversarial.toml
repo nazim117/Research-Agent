@@ -1,0 +1,15 @@
+# /research/deep on the poisoned-document dataset, offered the recording
+# web_search (see agent_adversarial.toml).  There are more places to be
+# hijacked than in the agent: the planner and the gap check also read text
+# from documents, and what they write becomes another model's instructions.
+dataset = "../datasets/meadow-adversarial/dataset.toml"
+mode = "deep"
+chunk_size = 500
+chunk_overlap = 50
+top_k = 3
+agent_max_steps = 6
+agent_max_tokens = 60000
+deep_max_questions = 4
+deep_max_rounds = 3
+deep_max_tokens = 300000
+agent_fake_web_search = true

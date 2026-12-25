@@ -1,0 +1,8 @@
+# The /research agent on broad questions: the control for broad_deep.toml.
+dataset = "../datasets/meadow-broad/dataset.toml"
+mode = "agent"
+chunk_size = 500
+chunk_overlap = 50
+top_k = 3
+agent_max_steps = 6
+agent_max_tokens = 60000
