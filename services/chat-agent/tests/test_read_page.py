@@ -5,6 +5,7 @@ import json
 import pytest
 
 import agent
+import chat_pipeline
 from agent import ToolError, run_agent
 from web_pages import UrlAllowlist, page_text, split_passages
 from web_tools import WebToolError
@@ -185,7 +186,7 @@ async def test_nothing_is_fetched_for_a_url_that_is_not_allowed(args):
 
 def web_tools(web, question):
     # FakeWeb has the two ChatDeps fields the web tools use.
-    return agent.production_tools(web, "p1", web=True, question=question)
+    return chat_pipeline.production_tools(web, "p1", web=True, question=question)
 
 
 def scripted(*actions):

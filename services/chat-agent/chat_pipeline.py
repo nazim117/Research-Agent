@@ -38,6 +38,7 @@ import agent
 from deep_research import cited_refs
 from llm import LLMResult
 from rag import Chunk, Retriever
+from web_pages import UrlAllowlist
 from web_tools import WebToolError, dated_title
 
 logger = logging.getLogger("uvicorn.error")
@@ -92,6 +93,21 @@ async def retrieve_documents(deps: ChatDeps, project_id: str, query: str) -> lis
         [(c.source, c.chunk_index) for c in doc_chunks],
     )
     return doc_chunks
+
+
+def production_tools(
+    deps: ChatDeps, project_id: str, web: bool, question: str = "", page_chars: int = 12_000,
+) -> list[agent.Tool]:
+    """The tools /research offers, bound to one project and one question.
+    web (the user's toggle) adds web_search and read_page."""
+    tools = [agent.document_search_tool(
+        lambda q: retrieve_documents(deps, project_id, q),
+    )]
+    if web:
+        allowed = UrlAllowlist(question)
+        tools.append(agent.web_search_tool(deps.web_search, allowed=allowed))
+        tools.append(agent.read_page_tool(deps.web_fetch, allowed, page_chars))
+    return tools
 
 
 async def retrieve(
@@ -536,7 +552,7 @@ async def run_chat(
 
     await emit(_first_search_events(message))
     ctx = await retrieve(deps, project_id, session_id, message, web_search)
-    tools = agent.production_tools(deps, project_id, web=False)
+    tools = production_tools(deps, project_id, web=False)
     prompt = build_prompt(message, session_id, ctx, loop_instructions(tools, limits.max_steps))
     await emit(_first_search_events(message, prompt))
 

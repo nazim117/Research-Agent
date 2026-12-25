@@ -11,6 +11,7 @@ import pytest
 from fastapi import HTTPException
 
 import agent
+import chat_pipeline
 from agent import AgentLimits, Source, Tool, ToolError, parse_action, run_agent
 from llm import LLMResult, TokenUsage
 from rag import Chunk
@@ -288,12 +289,12 @@ async def test_production_tools_scope_search_to_the_project():
 
     deps = SimpleNamespace(retriever=Retriever(), document_state_store=DocState(),
                            web_search=None, web_fetch=None)
-    tools = agent.production_tools(deps, "proj-1", web=False)
+    tools = chat_pipeline.production_tools(deps, "proj-1", web=False)
     assert [t.name for t in tools] == ["search_documents"]
     assert await tools[0].run({"query": "q"}) == [Source("a.md", 2, "chunk text")]
     assert seen == [("proj-1", "q", {"hidden.md"})]
 
-    assert [t.name for t in agent.production_tools(deps, "proj-1", web=True)] == [
+    assert [t.name for t in chat_pipeline.production_tools(deps, "proj-1", web=True)] == [
         "search_documents", "web_search", "read_page",
     ]
 

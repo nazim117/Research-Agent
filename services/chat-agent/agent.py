@@ -45,8 +45,8 @@
 # Tools are passed in, not hard-coded, so production (documents + web) and
 # the eval harness (documents only, from a throwaway project) share the loop.
 #
-# Project isolation: tools are built for one project_id (see production_tools)
-# and every search they run is filtered by it.
+# Project isolation: tools are built for one project_id (see
+# chat_pipeline.production_tools) and every search they run is filtered by it.
 
 from __future__ import annotations
 
@@ -56,7 +56,6 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
-from typing import Any
 
 from fastapi import HTTPException
 
@@ -253,24 +252,6 @@ def read_page_tool(
         ),
         run=run,
     )
-
-
-def production_tools(
-    deps: Any, project_id: str, web: bool, question: str = "", page_chars: int = 12_000,
-) -> list[Tool]:
-    """The tools /research offers, bound to one project and one question.
-    deps is a chat_pipeline.ChatDeps; web (the user's toggle) adds web_search
-    and read_page."""
-    import chat_pipeline  # local import: chat_pipeline imports this module
-
-    tools = [document_search_tool(
-        lambda q: chat_pipeline.retrieve_documents(deps, project_id, q),
-    )]
-    if web:
-        allowed = UrlAllowlist(question)
-        tools.append(web_search_tool(deps.web_search, allowed=allowed))
-        tools.append(read_page_tool(deps.web_fetch, allowed, page_chars))
-    return tools
 
 
 # ─── Limits and results ───────────────────────────────────────────────────────

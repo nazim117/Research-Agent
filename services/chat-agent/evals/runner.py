@@ -37,10 +37,9 @@ from typing import Any
 from fastapi import HTTPException
 
 import agent
-import chat_pipeline
 import deep_research
 import rag
-from chat_pipeline import ChatContext, build_prompt
+from chat_pipeline import ChatContext, answer, build_prompt, loop_instructions
 from config import settings
 from evals import metrics
 from evals.dataset import CATEGORIES, Dataset, load_dataset
@@ -229,9 +228,9 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict, s
         prompt = build_prompt(
             q.question, EVAL_SESSION,
             ChatContext(recent=[], memory_hits=[], doc_chunks=first_chunks),
-            chat_pipeline.loop_instructions(tools, limits.max_steps),
+            loop_instructions(tools, limits.max_steps),
         )
-        result = await chat_pipeline.answer(q.question, prompt, tools, llm, limits)
+        result = await answer(q.question, prompt, tools, llm, limits)
         seen_by_agent = result.citations
     else:
         if cfg.agent_split:

@@ -1179,7 +1179,7 @@ def _research_setup(req: ResearchRequest, on_event: agent.OnEvent | None = None)
         input_price_per_million=settings.llm_input_price_per_million,
         output_price_per_million=settings.llm_output_price_per_million,
     )
-    tools = agent.production_tools(
+    tools = chat_pipeline.production_tools(
         _chat_deps(), req.project_id, web=req.web_search,
         question=req.message, page_chars=settings.research_page_chars,
     )
@@ -1264,7 +1264,7 @@ async def post_deep_research(req: DeepResearchRequest) -> DeepResearchResponse:
         agent=researcher,
     )
     # Built from the user's own message: it decides which URLs may be opened.
-    tools = agent.production_tools(
+    tools = chat_pipeline.production_tools(
         _chat_deps(), req.project_id, web=req.web_search,
         question=req.message, page_chars=settings.research_page_chars,
     )
