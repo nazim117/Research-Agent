@@ -391,7 +391,8 @@ def summarize(
     if cfg.mode == "agent":
         summary["mean_steps"] = metrics.mean([len(r["agent_steps"]) for r in rows])
         summary["mean_searches"] = metrics.mean(
-            [sum(1 for s in r["agent_steps"] if s["tool"]) for r in rows]
+            [sum(1 for s in r["agent_steps"] if s["tool"] and s["error"] != agent.FINAL_STEP_IGNORED)
+             for r in rows]
         )
         summary["agent_recall"] = metrics.mean([r["agent_recall"] for r in answerable])
         reasons: dict[str, int] = {}

@@ -197,7 +197,11 @@ Budgets are checked after each call, and the final step is forced early when
 one more call of the same size would cross the budget. `/research` is
 stateless: it reads no history and saves nothing. Tools are passed into
 `run_agent`, so the eval harness runs the same loop on its own throwaway
-project (`mode = "agent"` in an eval config).
+project (`mode = "agent"` in an eval config). `POST /research/stream` runs
+the same loop with `run_agent`'s `on_event` hook and streams `step_start` /
+`action` / `step_done` events as NDJSON, then a `done` event with the full
+response. The dashboard's Research toggle uses it to show the agent's steps
+live (`AgentTrace` in `App.jsx`); research turns are not saved to history.
 
 `tests/test_chat_golden.py` snapshots the exact prompt, response and I/O call
 order of one rich turn (`tests/fixtures/chat_golden.json`). If you change

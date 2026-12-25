@@ -416,7 +416,9 @@ async def test_run_eval_agent_mode(fake_embed):
             return LLMResult(json.dumps({"thought": "t", "tool": "search_documents", "args": {"query": word}}),
                              TokenUsage(100, 10, 110))
         if "parrots" in question:
-            return LLMResult("not json, and the final step is never reached", TokenUsage(100, 10, 110))
+            # Ignores "answer now" and asks for another search: stopped at the limit.
+            return LLMResult('{"thought": "t", "tool": "search_documents", "args": {"query": "seeds"}}',
+                             TokenUsage(100, 10, 110))
         return LLMResult('{"thought": "t", "answer": "From the notes [1]."}', TokenUsage(200, 20, 220))
 
     cfg = RunConfig(name="agent", mode="agent", generate=True, judge=True, chunk_size=60,
@@ -433,7 +435,8 @@ async def test_run_eval_agent_mode(fake_embed):
 
     s = rec["summary"]
     assert s["stop_reasons"] == {"answered": 2, "max_steps": 1}
-    assert s["mean_steps"] == 2.0 and s["mean_searches"] == 1.0
+    # q3 also makes the rescue call after its ignored final step: 2 + 2 + 3 steps.
+    assert s["mean_steps"] == pytest.approx(7 / 3) and s["mean_searches"] == 1.0
     assert s["agent_recall"] == 1.0 and s["answer_errors"] == 1
-    assert s["cost_answer_usd"] == pytest.approx((330 + 330 + 220) / 1e6)
+    assert s["cost_answer_usd"] == pytest.approx((330 + 330 + 330) / 1e6)
     assert "stop_reasons" in compare([rec])
