@@ -18,6 +18,7 @@ search:
     - html
     - json
 
-# Bing stays disabled, as SearXNG ships it: when it takes us for a bot it
-# answers with unrelated pages instead of an error, so a block looks like
-# search results.  Seen 2026-12-25: every result for "Qdrant" was junk.
+# Don't enable Bing without checking its results.  On 2026-12-25, with Bing,
+# Brave and Qwant on, every query got unrelated pages (by the look of the
+# links, from Bing).  That is worse than an error, because it hides that
+# nothing was found.
