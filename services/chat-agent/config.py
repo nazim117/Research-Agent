@@ -66,8 +66,8 @@ class Settings(BaseSettings):
     # calls per question; research_max_tokens is a token budget across all of
     # them (0 = off); research_max_cost_usd is a dollar budget, applied only
     # when the prices above are set (0 = off).
-    research_max_steps: int = 6
-    research_max_tokens: int = 60_000
+    research_max_steps: int = 12
+    research_max_tokens: int = 120_000
     research_max_cost_usd: float = 0.0
     # How much of a web page the agent's read_page tool returns at a time, in
     # characters (12,000 is about 3,000 tokens).  It can ask for the next part.
@@ -75,7 +75,8 @@ class Settings(BaseSettings):
 
     # /research/deep (see deep_research.py).  The budgets cover a whole run and
     # are the most a request may ask for; 0 = off.  Each researcher in a run
-    # also keeps to the /research limits above.
+    # has one part of the question, so it gets fewer steps than /research.
+    deep_research_max_steps: int = 6
     deep_research_max_tokens: int = 300_000
     deep_research_max_cost_usd: float = 0.0
     deep_research_max_rounds: int = 2       # 1 = no follow-up research

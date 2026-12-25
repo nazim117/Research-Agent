@@ -112,6 +112,9 @@ that finds no new passage is the last. A fair test needs a larger corpus.
 Rerun with those changes: cited recall 1.00, faithfulness 0.98, 44,300 tokens
 per question (52% fewer). Four of eight stopped after round 1.
 
+These broad_agent numbers are from its old limits (6 steps, 60,000 tokens). It
+now has 12 steps and 120,000, like the app.
+
 - **agent_recall:** did the research find the passages? Covers everything the
   researchers saw.
 - **cited_recall:** did they reach the answer? Only counts passages the answer

@@ -113,6 +113,10 @@ def document_search_tool(search: Callable[[str], Awaitable[list]]) -> Tool:
     )
 
 
+# Failed searches in a row after which web_search stops asking the engine.
+_MAX_SEARCH_FAILURES = 2
+
+
 def web_search_tool(
     search: Callable[..., Awaitable[list[dict]]],
     limit: int = 5,
@@ -120,12 +124,29 @@ def web_search_tool(
 ) -> Tool:
     """Web search.  search(query, limit=...) is web_tools.web_search or a
     stand-in.  Every URL found is added to `allowed`, so that read_page may
-    open it."""
+    open it.
+
+    An engine that blocks us keeps doing so for minutes to hours, and more
+    requests make that longer.  So after a few failures in a row the tool
+    gives up for the rest of the run.  Deep research shares one tool between
+    its researchers, so there they all stop.
+    """
+    failures = 0
+
     async def run(args: dict) -> list[Source]:
+        nonlocal failures
+        query = _query_arg(args)
+        if failures >= _MAX_SEARCH_FAILURES:
+            raise ToolError(
+                "web search is not working, so don't use it again.  Read pages you "
+                "already have the URL of, or answer with what you have"
+            )
         try:
-            results = await search(_query_arg(args), limit=limit)
+            results = await search(query, limit=limit)
         except WebToolError as exc:
+            failures += 1
             raise ToolError(f"web search failed: {exc}") from exc
+        failures = 0
         if allowed is not None:
             for r in results:
                 allowed.add(r.get("url", ""))
@@ -245,7 +266,7 @@ def production_tools(
 
 @dataclass
 class AgentLimits:
-    max_steps: int = 6
+    max_steps: int = 12
     max_tokens: int = 60_000          # across every call in the run; 0 = no token budget
     max_cost_usd: float = 0.0         # 0 = no dollar budget (also off when prices are 0)
     input_price_per_million: float = 0.0
@@ -314,7 +335,12 @@ def system_prompt(tools: list[Tool], max_steps: int) -> str:
         "   say plainly that you could not find it.\n"
         "3. If a search finds nothing useful, try different words.  Never repeat "
         "   a query you already ran.\n"
-        f"4. You have at most {max_steps} steps in total, so answer as soon as "
+        "4. If the question asks about several things, look each of them up once "
+        "   before you go into detail on any of them.  A short answer on every part "
+        "   is better than a full answer on one.\n"
+        "5. For anything that changes over time, such as the latest version, compare "
+        "   the dates in the results and use the newest.\n"
+        f"6. You have at most {max_steps} steps in total, so answer as soon as "
         "   you have enough."
     )
 
@@ -521,7 +547,10 @@ async def run_agent(
                 observation = _number_sources(found, citations, ref_by_text, step.tool)
 
         step.observation = observation[:_TRACE_CHARS]
-        messages.append({"role": "user", "content": observation})
+        left = limits.max_steps - n
+        messages.append({"role": "user", "content": (
+            f"{observation}\n\n({left} step{'' if left == 1 else 's'} left, the last one for your answer.)"
+        )})
         logger.info("research step %d: tool=%s args=%s error=%s", n, step.tool, step.args, step.error)
         await emit(step_done_event(step))
 

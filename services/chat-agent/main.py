@@ -297,7 +297,7 @@ class DeepResearchFinding(BaseModel):
 
 class DeepResearchResponse(BaseModel):
     report: str  # Markdown; "" when stop_reason is "failed"
-    stop_reason: str  # complete | nothing_new | max_rounds | budget | llm_error | failed
+    stop_reason: str  # complete | nothing_new | search_failed | max_rounds | budget | llm_error | failed
     citations: list[Citation]  # for the [N] in the report and in the findings
     findings: list[DeepResearchFinding]
     uncited: list[str]  # parts of the report that cite no source
@@ -1158,7 +1158,7 @@ async def post_deep_research(req: DeepResearchRequest) -> DeepResearchResponse:
     await _require_project(req.project_id)
 
     researcher = agent.AgentLimits(
-        max_steps=settings.research_max_steps,
+        max_steps=settings.deep_research_max_steps,
         max_tokens=settings.research_max_tokens,
         input_price_per_million=settings.llm_input_price_per_million,
         output_price_per_million=settings.llm_output_price_per_million,

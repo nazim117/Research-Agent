@@ -5,6 +5,7 @@ spells out exactly what the "model" decides at every step.
 """
 
 import json
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -125,6 +126,13 @@ async def test_citation_numbers_are_stable_across_steps():
     assert "[1] (already shown above)" in llm.calls[2][-1]["content"]
 
 
+async def test_the_model_is_told_how_many_steps_are_left():
+    llm = scripted(tool_call("a"), tool_call("b"), answer("x [1]"))
+    await run_agent(QUESTION, [search()], llm, AgentLimits(max_steps=3))
+    assert "(2 steps left" in llm.calls[1][-1]["content"]
+    assert "(1 step left" in llm.calls[2][-2]["content"]
+
+
 async def test_step_limit_forces_an_answer_on_the_last_step():
     llm = scripted(tool_call("a"), tool_call("b"), answer("best effort"))
     r = await run_agent(QUESTION, [search()], llm, AgentLimits(max_steps=3))
@@ -223,7 +231,7 @@ async def test_llm_error_stops_the_loop_cleanly():
 async def test_empty_search_says_so():
     llm = scripted(tool_call("zzz"), answer("not found"))
     await run_agent(QUESTION, [search(results=lambda q: [])], llm)
-    assert llm.calls[1][-1]["content"] == "search_documents found nothing."
+    assert llm.calls[1][-1]["content"].startswith("search_documents found nothing.")
 
 
 # ─── Production tools ─────────────────────────────────────────────────────────
@@ -285,7 +293,6 @@ async def test_production_tools_scope_search_to_the_project():
 # ─── POST /research ───────────────────────────────────────────────────────────
 
 async def test_research_route_end_to_end():
-    from unittest.mock import AsyncMock, patch
 
     from httpx import ASGITransport, AsyncClient
 
@@ -358,7 +365,6 @@ async def test_events_on_llm_error_end_with_the_failed_step():
 
 
 async def test_research_stream_emits_ndjson_events_then_done():
-    from unittest.mock import AsyncMock, patch
 
     from httpx import ASGITransport, AsyncClient
 
@@ -411,7 +417,6 @@ async def test_plain_text_on_the_final_step_is_taken_as_the_answer():
 
 
 async def test_research_stream_reports_failures_in_band():
-    from unittest.mock import AsyncMock, patch
 
     from httpx import ASGITransport, AsyncClient
 
@@ -428,3 +433,23 @@ async def test_research_stream_reports_failures_in_band():
 
     events = [json.loads(line) for line in resp.text.splitlines()]
     assert events[-1] == {"type": "error", "detail": "qdrant is down"}
+
+
+async def test_a_blocked_search_engine_is_not_asked_again():
+    engine = AsyncMock(side_effect=WebToolError("blocked"))
+    tool = agent.web_search_tool(engine)
+    for _ in range(2):
+        with pytest.raises(ToolError, match="blocked"):
+            await tool.run({"query": "a"})
+    with pytest.raises(ToolError, match="not working"):
+        await tool.run({"query": "a"})
+    assert engine.await_count == 2
+
+
+async def test_one_failed_search_between_good_ones_is_no_block():
+    engine = AsyncMock(side_effect=[WebToolError("busy"), [], WebToolError("busy"), []])
+    tool = agent.web_search_tool(engine)
+    for _ in range(2):
+        with pytest.raises(ToolError, match="busy"):
+            await tool.run({"query": "a"})
+        assert await tool.run({"query": "a"}) == []

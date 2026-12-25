@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import html
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -142,6 +143,9 @@ async def _exa(query: str, limit: int) -> list[dict]:
     return [_result(r, snippet="highlights", date="publishedDate") for r in data.get("results") or []]
 
 
+_STRONG = re.compile(r"</?strong>")
+
+
 async def _brave(query: str, limit: int) -> list[dict]:
     data = await _request(
         "Brave",
@@ -151,7 +155,9 @@ async def _brave(query: str, limit: int) -> list[dict]:
         headers={"Accept": "application/json", "X-Subscription-Token": settings.brave_search_api_key},
     )
     rows = (data.get("web") or {}).get("results") or []
-    return [_result(r, snippet="description", date="page_age") for r in rows]
+    results = [_result(r, snippet="description", date="page_age") for r in rows]
+    # Brave marks the words it matched with <strong>, and escapes the rest.
+    return [r | {k: html.unescape(_STRONG.sub("", r[k])) for k in ("title", "snippet")} for r in results]
 
 
 _ENGINES = {
