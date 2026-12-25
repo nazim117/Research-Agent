@@ -1,13 +1,14 @@
 # env_config.py — read/write access to this service's own env vars, for the
 # Settings UI's Advanced tab.
 #
-# Secrets (OPENAI_API_KEY, BRAVE_SEARCH_API_KEY) are never returned in full — only "configured"
-# plus a last-4-characters hint.
+# Secrets (API keys) are never returned in full — only "configured" plus a
+# last-4-characters hint.
 # Writes persist to the shared repo-root .env file (config.py's Settings reads
 # the same file) via python-dotenv; the running process picks up the new
 # value immediately for display purposes, but Settings itself is a
 # module-level singleton read once at import, so a restart is still required
-# for the change to take effect in the app's actual behaviour.
+# for the change to take effect in the app's actual behaviour. LIVE_KEYS are
+# the exception: they are copied into Settings and work right away.
 
 from __future__ import annotations
 
@@ -16,6 +17,8 @@ from pathlib import Path
 from typing import TypedDict
 
 from dotenv import dotenv_values, set_key
+
+from config import settings
 
 _REPO_ROOT = Path(__file__).parent.parent.parent
 DEFAULT_ENV_PATH = _REPO_ROOT / ".env"
@@ -36,17 +39,23 @@ OWNED_VARS: list[EnvVarSpec] = [
     {"key": "OPENAI_MODEL", "secret": False},
     {"key": "OPENAI_PROVIDER_LABEL", "secret": False},
     {"key": "OPENAI_API_KEY", "secret": True},
+    {"key": "SEARCH_PROVIDER", "secret": False},
     {"key": "SEARXNG_BASE_URL", "secret": False},
+    {"key": "EXA_API_KEY", "secret": True},
     {"key": "BRAVE_SEARCH_API_KEY", "secret": True},
 ]
 
 OWNED_KEYS = {spec["key"] for spec in OWNED_VARS}
 
-# Values accepted for keys where anything else would silently break the app
-# only after a restart (see llm.py's dispatcher, which raises 500 for any
-# LLM_PROVIDER other than these two).
+# Vars that take effect without a restart: web_tools.py reads them from Settings
+# on every search, so users can try an engine right after saving it.
+LIVE_KEYS = {"SEARCH_PROVIDER", "SEARXNG_BASE_URL", "EXA_API_KEY", "BRAVE_SEARCH_API_KEY"}
+
+# Values accepted for keys where anything else would break the app, for
+# LLM_PROVIDER only after a restart (see llm.py's dispatcher).
 VALID_VALUES: dict[str, set[str]] = {
     "LLM_PROVIDER": {"ollama", "openai_compatible"},
+    "SEARCH_PROVIDER": {"searxng", "exa", "brave"},
 }
 
 
@@ -63,11 +72,15 @@ def list_env_vars() -> list[dict]:
     never returned in full — only configured/hint.
 
     Same precedence as config.py: the process environment, then the .env file.
+    Live vars are read from Settings itself, so their defaults show too.
     """
     from_file = dotenv_values(DEFAULT_ENV_PATH)  # {} if there is no file
     out = []
     for spec in OWNED_VARS:
-        value = os.environ.get(spec["key"], from_file.get(spec["key"])) or ""
+        if spec["key"] in LIVE_KEYS:
+            value = getattr(settings, spec["key"].lower())
+        else:
+            value = os.environ.get(spec["key"], from_file.get(spec["key"])) or ""
         row = {"key": spec["key"], "secret": spec["secret"], "configured": bool(value)}
         if value:
             row["hint"] = _mask_hint(value, spec["secret"])
@@ -87,3 +100,5 @@ def set_env_var(key: str, value: str, env_path: Path | str = DEFAULT_ENV_PATH) -
 
     set_key(str(env_path), key, value)
     os.environ[key] = value
+    if key in LIVE_KEYS:
+        setattr(settings, key.lower(), value)

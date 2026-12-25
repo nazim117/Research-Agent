@@ -42,13 +42,38 @@ def test_list_env_vars_shows_full_value_for_non_secret(monkeypatch):
 
 def test_list_env_vars_sees_the_env_file_but_the_environment_wins(monkeypatch):
     env_config.DEFAULT_ENV_PATH.write_text(
-        "SEARXNG_BASE_URL=http://from-file:1\nBRAVE_SEARCH_API_KEY=xxxxxxxx1234\n"
+        "OLLAMA_BASE_URL=http://from-file:1\nOPENAI_API_KEY=xxxxxxxx1234\n"
     )
-    monkeypatch.setenv("SEARXNG_BASE_URL", "http://from-env:2")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://from-env:2")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     rows = {row["key"]: row for row in env_config.list_env_vars()}
-    assert rows["SEARXNG_BASE_URL"]["hint"] == "http://from-env:2"
-    assert rows["BRAVE_SEARCH_API_KEY"]["hint"] == "…1234"
+    assert rows["OLLAMA_BASE_URL"]["hint"] == "http://from-env:2"
+    assert rows["OPENAI_API_KEY"]["hint"] == "…1234"
     assert "xxxxxxxx1234" not in str(rows)
+
+
+def test_search_settings_work_without_a_restart(tmp_path, monkeypatch):
+    env_path = tmp_path / ".env"
+    env_path.write_text("")
+    # Set first, so that monkeypatch puts the old values back afterwards.
+    for key in ("SEARCH_PROVIDER", "EXA_API_KEY"):
+        monkeypatch.setenv(key, "")
+    monkeypatch.setattr(env_config.settings, "search_provider", "searxng")
+    monkeypatch.setattr(env_config.settings, "exa_api_key", "")
+
+    env_config.set_env_var("EXA_API_KEY", "xxxxxxxx1234", env_path)
+    env_config.set_env_var("SEARCH_PROVIDER", "exa", env_path)
+
+    assert env_config.settings.search_provider == "exa"
+    assert env_config.settings.exa_api_key == "xxxxxxxx1234"
+    rows = {row["key"]: row for row in env_config.list_env_vars()}
+    assert rows["SEARCH_PROVIDER"]["hint"] == "exa"
+    assert rows["EXA_API_KEY"]["hint"] == "…1234"
+
+
+def test_set_env_var_rejects_an_unknown_search_engine(tmp_path):
+    with pytest.raises(ValueError, match="not a valid value"):
+        env_config.set_env_var("SEARCH_PROVIDER", "bing", tmp_path / ".env")
 
 
 def test_set_env_var_rejects_unknown_key(tmp_path):
