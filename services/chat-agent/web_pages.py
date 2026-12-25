@@ -1,6 +1,6 @@
 # web_pages.py: helpers for the /research agent's read_page tool (agent.py).
 #
-# mcp-server's web_fetch returns a page's raw body.  This module decides which
+# web_tools.web_fetch returns a page's raw body.  This module decides which
 # URLs may be opened (UrlAllowlist), turns the body into readable text
 # (page_text) and cuts it into citable passages (split_passages).
 

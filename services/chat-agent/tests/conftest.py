@@ -4,7 +4,7 @@
 # Two tiers live here:
 #
 #   integration — each test hits ONE real external dependency
-#                 (Qdrant, Ollama, or mcp-server). Tests are skipped when the
+#                 (Qdrant, Ollama, or SearXNG). Tests are skipped when the
 #                 dependency is unreachable so plain `pytest` stays green.
 #
 # Usage:
@@ -107,11 +107,13 @@ def ollama_chat_model_up(ollama_up):
 
 
 @pytest.fixture(scope="session")
-def mcp_up():
-    """Skip if mcp-server is not reachable at settings.mcp_base_url."""
+def searxng_up():
+    """Skip if SearXNG is not configured or not reachable."""
     from config import settings
-    if not _is_reachable(f"{settings.mcp_base_url}/health"):
-        pytest.skip(f"mcp-server not reachable at {settings.mcp_base_url}")
+    if not settings.searxng_base_url:
+        pytest.skip("SEARXNG_BASE_URL is not set")
+    if not _is_reachable(settings.searxng_base_url):
+        pytest.skip(f"SearXNG not reachable at {settings.searxng_base_url}")
 
 
 # ─── Qdrant helper fixtures ───────────────────────────────────────────────────

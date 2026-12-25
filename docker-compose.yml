@@ -1,28 +1,4 @@
 services:
-  mcp-server:
-    build:
-      context: ./services/mcp-server
-      dockerfile: Dockerfile
-    ports:
-      - "8083:8083"
-    # Load vendor credentials (e.g. BRAVE_SEARCH_API_KEY) from the repo-root
-    # .env so the chat-agent never reads them directly.
-    # required: false — a fresh clone has no .env yet (only .env.example),
-    # and everything here has a working default without it; don't hard-fail
-    # docker compose up over a file that's genuinely optional.
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      - PORT=8083
-      - BRAVE_SEARCH_API_KEY=${BRAVE_SEARCH_API_KEY:-}
-      # Bundled, no-API-key web search backend — takes precedence over Brave
-      # when set (see internal/tools/web.go's dispatch order).
-      - SEARXNG_BASE_URL=http://searxng:8080
-    depends_on:
-      - searxng
-    restart: unless-stopped
-
   dashboard:
     build: ./clients/dashboard
     ports:
@@ -34,7 +10,10 @@ services:
     build: ./services/chat-agent
     ports:
       - "8090:8080"
-    # required: false — see mcp-server's identical comment above.
+    # LLM and web-search keys come from the repo-root .env.
+    # required: false — a fresh clone has no .env yet (only .env.example),
+    # and everything here has a working default without it; don't hard-fail
+    # docker compose up over a file that's genuinely optional.
     env_file:
       - path: .env
         required: false
@@ -55,14 +34,16 @@ services:
       # Embeddings are served by the bundled "embeddings" service below
       # (Text Embeddings Inference), not Ollama — resolved by service name.
       - EMBEDDINGS_BASE_URL=http://embeddings:80
-      # PM I/O is routed through the mcp-server; chat-agent holds no vendor creds.
-      - MCP_BASE_URL=http://mcp-server:8083
+      # Bundled web search, no API key. Takes precedence over Brave when set
+      # (see search_backend in services/chat-agent/web_tools.py).
+      - SEARXNG_BASE_URL=http://searxng:8080
+      - BRAVE_SEARCH_API_KEY=${BRAVE_SEARCH_API_KEY:-}
     volumes:
       - chat-db:/data
     depends_on:
       - qdrant
-      - mcp-server
       - embeddings
+      - searxng
     restart: unless-stopped
 
   # qdrant — vector database for semantic memory (Step 2+).
@@ -106,7 +87,7 @@ services:
     restart: unless-stopped
 
   # searxng — self-hosted meta-search engine, the default web_search backend
-  # for the agent (see internal/tools/web.go). No API key, no per-query cost,
+  # for the agent (see services/chat-agent/web_tools.py). No API key, no per-query cost,
   # unlike Brave — fits an open-source project's "just works" bar better.
   # The mounted settings.yml enables JSON output, which is off by default
   # (queries would otherwise 403) — see docker/searxng/settings.yml.

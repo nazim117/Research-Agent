@@ -131,13 +131,12 @@ class Settings(BaseSettings):
     # Same idea for conversation memory hits.
     memory_score_threshold: float = 0.5
 
-    # MCP server — internal tool gateway.
-    # The mcp-server (services/mcp-server, port 8083) proxies web search and
-    # other outbound tool calls; the chat-agent never talks to those vendor
-    # APIs directly.  Inside Docker Compose the service name "mcp-server"
-    # resolves to the container; override with MCP_BASE_URL.
-    mcp_base_url: str = "http://localhost:8083"
-    mcp_timeout_s: float = 30.0
+    # Web search backend (see web_tools.py): SearXNG if its URL is set, else
+    # Brave if a key is set, else DuckDuckGo's HTML page as a last resort.
+    # The bundled SearXNG is at http://localhost:8085 from the host and at
+    # http://searxng:8080 from inside Docker Compose.
+    searxng_base_url: str = ""
+    brave_search_api_key: str = ""
 
     # Check the repo-root .env first, then a local .env next to this file.
     # pydantic-settings reads them left-to-right; later files override earlier ones.

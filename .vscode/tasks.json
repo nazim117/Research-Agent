@@ -18,22 +18,6 @@
       }
     },
     {
-      "label": "mcp-server: run",
-      "type": "shell",
-      "command": "go",
-      "args": ["run", "./cmd/server"],
-      "options": {
-        "cwd": "${workspaceFolder}/services/mcp-server"
-      },
-      "isBackground": true,
-      "problemMatcher": [],
-      "presentation": {
-        "panel": "dedicated",
-        "group": "stack",
-        "reveal": "always"
-      }
-    },
-    {
       "label": "dashboard: dev",
       "type": "shell",
       "command": "npm",
@@ -69,7 +53,6 @@
       "dependsOn": [
         "infra: docker (qdrant, embeddings, searxng)",
         "chat-agent: run",
-        "mcp-server: run",
         "dashboard: dev"
       ],
       "dependsOrder": "parallel",

@@ -12,8 +12,8 @@ from fastapi import HTTPException
 import agent
 from agent import AgentLimits, Source, Tool, ToolError, parse_action, run_agent
 from llm import LLMResult, TokenUsage
-from mcp_client import MCPError
 from rag import Chunk
+from web_tools import WebToolError
 
 QUESTION = "When does the meadow project launch?"
 
@@ -198,28 +198,24 @@ async def test_empty_search_says_so():
 
 # ─── Production tools ─────────────────────────────────────────────────────────
 
-class FakeMCP:
-    def __init__(self, response=None, error=None):
-        self.response, self.error, self.calls = response, error, []
-
-    async def call(self, name, args):
-        self.calls.append((name, args))
-        if self.error:
-            raise self.error
-        return self.response
-
-
 async def test_web_search_tool_maps_results_to_sources():
-    mcp = FakeMCP({"results": [{"title": "T", "url": "https://x.test", "snippet": "S"}]})
-    found = await agent.web_search_tool(mcp).run({"query": "q"})
-    assert mcp.calls == [("web_search", {"query": "q", "limit": 5})]
+    calls = []
+
+    async def fake_search(query, limit):
+        calls.append((query, limit))
+        return [{"title": "T", "url": "https://x.test", "snippet": "S"}]
+
+    found = await agent.web_search_tool(fake_search).run({"query": "q"})
+    assert calls == [("q", 5)]
     assert found == [Source("https://x.test", 0, "T\nS")]
 
 
-async def test_web_search_mcp_error_becomes_a_tool_error():
-    tool = agent.web_search_tool(FakeMCP(error=MCPError("searxng down")))
+async def test_a_failed_web_search_becomes_a_tool_error():
+    async def broken(query, limit):
+        raise WebToolError("searxng down")
+
     with pytest.raises(ToolError, match="searxng down"):
-        await tool.run({"query": "q"})
+        await agent.web_search_tool(broken).run({"query": "q"})
 
 
 async def test_production_tools_scope_search_to_the_project():
@@ -236,7 +232,8 @@ async def test_production_tools_scope_search_to_the_project():
         async def get_disabled_sources(self, project_id):
             return {"hidden.md"}
 
-    deps = SimpleNamespace(retriever=Retriever(), document_state_store=DocState(), mcp=FakeMCP())
+    deps = SimpleNamespace(retriever=Retriever(), document_state_store=DocState(),
+                           web_search=None, web_fetch=None)
     tools = agent.production_tools(deps, "proj-1", web=False)
     assert [t.name for t in tools] == ["search_documents"]
     assert await tools[0].run({"query": "q"}) == [Source("a.md", 2, "chunk text")]

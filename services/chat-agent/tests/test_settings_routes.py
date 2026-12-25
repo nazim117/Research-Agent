@@ -12,8 +12,6 @@ import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
-from mcp_client import MCPError
-
 
 @pytest.mark.asyncio
 async def test_health_detailed_relays_aggregate_result():
@@ -21,7 +19,7 @@ async def test_health_detailed_relays_aggregate_result():
         "ollama": {"status": "ok", "detail": "reachable", "required": True},
         "qdrant": {"status": "ok", "detail": "reachable", "required": True},
         "docker": {"status": "error", "detail": "not found", "required": False},
-        "mcp_server": {"status": "ok", "detail": "reachable", "required": False},
+        "web_search": {"status": "ok", "detail": "using brave", "required": False},
     }
     with patch("main.check_detailed_health", new_callable=AsyncMock, return_value=fake_result):
         from main import app
@@ -114,44 +112,20 @@ async def test_models_lists_installed_models():
 
 
 @pytest.mark.asyncio
-async def test_get_config_env_merges_local_and_remote_vars():
-    local_vars = [{"key": "LLM_PROVIDER", "secret": False, "configured": True, "hint": "ollama"}]
-    remote_vars = [{"key": "BRAVE_SEARCH_API_KEY", "secret": True, "configured": True, "hint": "…1234"}]
-    with (
-        patch("main.env_config.list_env_vars", return_value=local_vars),
-        patch("main._mcp") as mcp,
-    ):
-        mcp.get_env_vars = AsyncMock(return_value=remote_vars)
+async def test_get_config_env_returns_this_services_vars():
+    env_vars = [{"key": "BRAVE_SEARCH_API_KEY", "secret": True, "configured": True, "hint": "…1234"}]
+    with patch("main.env_config.list_env_vars", return_value=env_vars):
         from main import app
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             resp = await client.get("/config/env")
 
     assert resp.status_code == 200
-    assert resp.json() == {"vars": local_vars + remote_vars, "mcp_error": None}
-
-
-@pytest.mark.asyncio
-async def test_get_config_env_degrades_when_mcp_server_unreachable():
-    local_vars = [{"key": "LLM_PROVIDER", "secret": False, "configured": True, "hint": "ollama"}]
-    with (
-        patch("main.env_config.list_env_vars", return_value=local_vars),
-        patch("main._mcp") as mcp,
-    ):
-        mcp.get_env_vars = AsyncMock(side_effect=MCPError("mcp-server unreachable", status_code=502))
-        from main import app
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            resp = await client.get("/config/env")
-
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["vars"] == local_vars
-    assert body["mcp_error"] == "mcp-server unreachable"
+    assert resp.json() == {"vars": env_vars}
 
 
 @pytest.mark.asyncio
 async def test_get_config_env_rejects_disallowed_origin():
-    with patch("main.env_config.list_env_vars", return_value=[]), patch("main._mcp") as mcp:
-        mcp.get_env_vars = AsyncMock(return_value=[])
+    with patch("main.env_config.list_env_vars", return_value=[]):
         from main import app
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             resp = await client.get("/config/env", headers={"Origin": "http://evil.example"})
@@ -161,8 +135,7 @@ async def test_get_config_env_rejects_disallowed_origin():
 
 @pytest.mark.asyncio
 async def test_get_config_env_allows_default_dashboard_origin():
-    with patch("main.env_config.list_env_vars", return_value=[]), patch("main._mcp") as mcp:
-        mcp.get_env_vars = AsyncMock(return_value=[])
+    with patch("main.env_config.list_env_vars", return_value=[]):
         from main import app
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             resp = await client.get("/config/env", headers={"Origin": "http://localhost:5173"})
@@ -171,43 +144,30 @@ async def test_get_config_env_allows_default_dashboard_origin():
 
 
 @pytest.mark.asyncio
-async def test_put_config_env_owned_key_writes_locally_never_proxies():
-    with (
-        patch("main.env_config.set_env_var") as set_var,
-        patch("main._mcp") as mcp,
-    ):
-        mcp.set_env_var = AsyncMock()
+@pytest.mark.parametrize("key", ["OPENAI_API_KEY", "BRAVE_SEARCH_API_KEY"])
+async def test_put_config_env_writes_and_never_echoes_the_value(key):
+    with patch("main.env_config.set_env_var") as set_var:
         from main import app
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            resp = await client.put("/config/env/OPENAI_API_KEY", json={"value": "sk-new-key"})
+            resp = await client.put(f"/config/env/{key}", json={"value": "sk-new-key"})
 
     assert resp.status_code == 200
-    set_var.assert_called_once_with("OPENAI_API_KEY", "sk-new-key")
-    mcp.set_env_var.assert_not_called()
-    # The value must never be echoed back in the response.
+    set_var.assert_called_once_with(key, "sk-new-key")
     assert "sk-new-key" not in resp.text
 
 
 @pytest.mark.asyncio
-async def test_put_config_env_unowned_key_proxies_to_mcp_server():
-    with (
-        patch("main.env_config.set_env_var") as set_var,
-        patch("main._mcp") as mcp,
-    ):
-        mcp.set_env_var = AsyncMock()
-        from main import app
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            resp = await client.put("/config/env/BRAVE_SEARCH_API_KEY", json={"value": "new-key"})
+async def test_put_config_env_rejects_a_key_that_is_not_allowlisted():
+    from main import app
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.put("/config/env/PATH", json={"value": "/evil"})
 
-    assert resp.status_code == 200
-    mcp.set_env_var.assert_called_once_with("BRAVE_SEARCH_API_KEY", "new-key")
-    set_var.assert_not_called()
+    assert resp.status_code == 400
 
 
 @pytest.mark.asyncio
 async def test_put_config_env_rejects_disallowed_origin():
-    with patch("main.env_config.set_env_var") as set_var, patch("main._mcp") as mcp:
-        mcp.set_env_var = AsyncMock()
+    with patch("main.env_config.set_env_var") as set_var:
         from main import app
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             resp = await client.put(
@@ -218,4 +178,3 @@ async def test_put_config_env_rejects_disallowed_origin():
 
     assert resp.status_code == 403
     set_var.assert_not_called()
-    mcp.set_env_var.assert_not_called()

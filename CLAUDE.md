@@ -9,14 +9,14 @@ ingests documents/transcripts/URLs/files, retrieves context with RAG, extracts
 structured decisions/action items/risks, and generates spaced-repetition
 flashcards. The repo's older name ("Cost-aware AI Agent execution engine") and
 its Jira/GitHub sync + approval-gated actions have been removed; don't look for
-`sync.py`, `actions.py`, or Jira/GitHub tools — they no longer exist.
+`sync.py`, `actions.py`, or Jira/GitHub tools — they no longer exist. Nor does
+the Go `mcp-server`: its web tools are now plain Python in `web_tools.py`.
 
 ## Active stack
 
 | Component | Path | Language | Host port |
 |---|---|---|---|
 | chat-agent | `services/chat-agent/` | Python / FastAPI | 8090 (Compose maps 8090→8080; the container listens on 8080) |
-| mcp-server | `services/mcp-server/` | Go | 8083 |
 | qdrant | Docker image `qdrant/qdrant` | — | 6333 |
 | embeddings | Docker image `ghcr.io/huggingface/text-embeddings-inference` | — | 8082 |
 | searxng | Docker image `searxng/searxng` | — | 8085 (container-internal 8080) |
@@ -26,7 +26,9 @@ its Jira/GitHub sync + approval-gated actions have been removed; don't look for
 
 Port gotcha: inside the Compose network, services reach searxng at
 `http://searxng:8080` (container port), not 8085 — 8085 is only the host-side
-mapping. When running mcp-server outside Docker use `http://localhost:8085`.
+mapping. When running chat-agent outside Docker use `http://localhost:8085`
+(`SEARXNG_BASE_URL`, set in `.env.example`; unset, search silently falls back to
+Brave or DuckDuckGo).
 The chat-agent host port (8090) is hard-coded in `clients/dashboard/vite.config.js`,
 `clients/extension/sidepanel.js`, `.vscode/tasks.json`, and `scripts/start.ps1`;
 change them together.
@@ -50,7 +52,7 @@ ruff check .                                       # lint (CI default, no pyproj
 
 pytest                                             # all tests
 pytest tests/ -m "not integration and not e2e"     # unit tier only (CI default)
-pytest tests/ -m integration                       # needs Qdrant/Ollama/mcp-server; self-skips if unreachable
+pytest tests/ -m integration                       # needs Qdrant/Ollama/SearXNG; self-skips if unreachable
 pytest tests/test_llm.py::test_name -v             # single test
 ```
 
@@ -85,17 +87,6 @@ exactly one real dependency and `pytest.skip()`s via fixtures in
 `tests/conftest.py` (`qdrant_up`, `ollama_up`, …) when it's unreachable, so
 plain `pytest` stays green with no infra running.
 
-### mcp-server (Go)
-
-```bash
-cd services/mcp-server
-go build ./...
-go vet ./...
-gofmt -l .            # CI fails if this lists any files
-go test ./... -race -v
-go test ./internal/tools/... -run TestName -v   # single test
-```
-
 ### dashboard (React)
 
 ```bash
@@ -112,7 +103,7 @@ npm run test:e2e:ui
 
 ```bash
 cp .env.example .env                                       # first time only
-docker compose up qdrant embeddings searxng mcp-server -d  # infra chat-agent depends on
+docker compose up qdrant embeddings searxng -d             # infra chat-agent depends on
 docker compose up chat-agent -d                            # optional: chat-agent in Docker instead of uvicorn
 ollama pull llama3                                         # only if LLM_PROVIDER=ollama (embeddings need no pull)
 ```
@@ -140,7 +131,7 @@ toggled off so RAG retrieval skips them without deleting chunks.
 
 `main.post_chat` only validates the project, builds a `ChatDeps` from
 `main`'s module globals *per request* (so tests patching `main.embed`,
-`main.store`, `main.vstore`, `main._mcp`, `main.chat_with_usage`,
+`main.store`, `main.vstore`, `main.web_tools.web_search`, `main.chat_with_usage`,
 `main.rag.retrieve`, … still take effect) and calls `chat_pipeline.run_chat`,
 which runs four steps an eval harness or agent loop can also call alone:
 
@@ -151,7 +142,7 @@ which runs four steps an eval harness or agent loop can also call alone:
    `rag.DenseRetriever`, top `RAG_TOP_K`) over `documents` minus
    disabled sources — all filtered by `project_id`. If the request has
    `web_search: true` (a UI toggle — the LLM never decides this itself), call
-   mcp-server's `web_search` tool; an `MCPError` degrades to a note in the
+   `web_tools.web_search`; a `WebToolError` degrades to a note in the
    prompt, not a 500.
 2. **`build_prompt`** (pure, no I/O): refusal filtering, memory-hit and
    chunk dedup, citation numbering, and all system-message text. Order: doc
@@ -187,7 +178,7 @@ backend `llm.py` supports. Tools: `search_documents`
 (`chat_pipeline.retrieve_documents`, the document half of `retrieve`, split
 out so both share it) and, when the request sets `web_search: true`,
 `web_search` and `read_page`. `read_page` (`web_pages.py` has its helpers)
-fetches a page through mcp-server's `web_fetch`, extracts the main text and
+fetches a page with `web_tools.web_fetch`, extracts the main text and
 returns it in parts of `RESEARCH_PAGE_CHARS`, cut into passages so a citation
 points at a paragraph. It opens only URLs that `web_search` returned in this
 run or that the user typed (`UrlAllowlist`): a URL the model composes could
@@ -227,24 +218,24 @@ snapshot diff. The fixture is force-added because `.gitignore` ignores
 `projects.py`, `memory.py` (conversation history), `vectors.py` (Qdrant wrapper
 + project filtering), `embeddings.py`, `rag.py` (chunk/ingest/retrieve, plus
 the swappable `Chunker` / `Retriever` protocols), `chat_pipeline.py` (the
-`/chat` steps above), `agent.py` (the `/research` loop), `web_pages.py` (`read_page` helpers), `llm.py` (provider
+`/chat` steps above), `agent.py` (the `/research` loop), `web_tools.py`
+(`web_search`, `web_fetch`), `fetch_guard.py` (public addresses only),
+`web_pages.py` (`read_page` helpers), `llm.py` (provider
 dispatch, plus the `LLM_MAX_TOKENS` / `LLM_TIMEOUT_S` limits), `transcript.py`, `flashcards.py`,
 `document_state.py`, `briefing.py` / `standup.py` (LLM-generated summaries),
-`extractors.py`, `ollama_models.py`, `env_config.py`, `health.py`,
-`mcp_client.py` (the only HTTP client that talks to mcp-server).
+`extractors.py`, `ollama_models.py`, `env_config.py`, `health.py`.
 
-### mcp-server (`services/mcp-server/`)
+### Web tools (`web_tools.py`, `fetch_guard.py`)
 
-Thin Go HTTP service: `GET /tools` lists tool definitions, `POST /tools/call`
-dispatches by name (`internal/tools/registry.go`): `web_search`, `web_fetch`,
-`file_read/write/list`, `memory_*`, `http_request`. `web.go`'s `web_search`
-dispatches SearXNG (if `SEARXNG_BASE_URL` set) → Brave (if
-`BRAVE_SEARCH_API_KEY` set) → scraping `lite.duckduckgo.com` as a last resort.
-`web_fetch` connects to public addresses only (`fetch_guard.go` checks every
-dialled IP, redirects included) and ignores `HTTP_PROXY`; `http_request` has
-no such guard, so never offer it to a model that reads untrusted text.
-The mcp-server has its own OTEL tracing (`internal/observability/`),
-independent of chat-agent, which has no tracing/metrics.
+Plain functions, called in-process: they are ours and only this app uses them,
+so they don't sit behind a protocol. `web_search` picks SearXNG (if
+`SEARXNG_BASE_URL` set) → Brave (if `BRAVE_SEARCH_API_KEY` set) → scraping
+`lite.duckduckgo.com` as a last resort. `web_fetch` connects to public
+addresses only: `fetch_guard.py` resolves each host once, checks the IPs and
+connects to a checked one, redirects included. Its client must keep
+`trust_env=False`, because httpx sends proxied requests around the guard. Any
+new code that opens a URL the user or a model supplied should use
+`PublicOnlyTransport` too.
 
 ### Settings & Setup Wizard (`clients/dashboard/src/settings/`, `src/wizard/`)
 
@@ -256,9 +247,7 @@ secrets), and `GET`/`PUT /config/env[/{key}]`. The env-var endpoints are
 (`DASHBOARD_ORIGIN`, default `http://localhost:5173`) because chat-agent's
 general CORS policy is deliberately wide open (the Chrome extension's origin
 changes). `env_config.py` holds chat-agent's allowlisted vars (`LLM_PROVIDER`,
-`OLLAMA_*`, `OPENAI_*`); mcp-server's `envVarAllowlist` in `registry.go` holds
-`BRAVE_SEARCH_API_KEY` / `SEARXNG_BASE_URL`, and chat-agent proxies writes for
-those rather than storing them. Don't add placeholder/stub affordances to
+`OLLAMA_*`, `OPENAI_*`, `SEARXNG_BASE_URL`, `BRAVE_SEARCH_API_KEY`). Don't add placeholder/stub affordances to
 Settings/Wizard — every action there must do something real.
 
 ### UI work

@@ -1,9 +1,8 @@
 # env_config.py — read/write access to this service's own env vars, for the
 # Settings UI's Advanced tab.
 #
-# Secrets (OPENAI_API_KEY) are never returned in full — only "configured"
-# plus a last-4-characters hint, matching the write-only pattern used by
-# mcp-server's equivalent endpoint (services/mcp-server/internal/tools/registry.go).
+# Secrets (OPENAI_API_KEY, BRAVE_SEARCH_API_KEY) are never returned in full — only "configured"
+# plus a last-4-characters hint.
 # Writes persist to the shared repo-root .env file (config.py's Settings reads
 # the same file) via python-dotenv; the running process picks up the new
 # value immediately for display purposes, but Settings itself is a
@@ -16,7 +15,7 @@ import os
 from pathlib import Path
 from typing import TypedDict
 
-from dotenv import set_key
+from dotenv import dotenv_values, set_key
 
 _REPO_ROOT = Path(__file__).parent.parent.parent
 DEFAULT_ENV_PATH = _REPO_ROOT / ".env"
@@ -37,6 +36,8 @@ OWNED_VARS: list[EnvVarSpec] = [
     {"key": "OPENAI_MODEL", "secret": False},
     {"key": "OPENAI_PROVIDER_LABEL", "secret": False},
     {"key": "OPENAI_API_KEY", "secret": True},
+    {"key": "SEARXNG_BASE_URL", "secret": False},
+    {"key": "BRAVE_SEARCH_API_KEY", "secret": True},
 ]
 
 OWNED_KEYS = {spec["key"] for spec in OWNED_VARS}
@@ -60,10 +61,13 @@ def _mask_hint(value: str, secret: bool) -> str:
 def list_env_vars() -> list[dict]:
     """Current state of every env var this service owns. Secret values are
     never returned in full — only configured/hint.
+
+    Same precedence as config.py: the process environment, then the .env file.
     """
+    from_file = dotenv_values(DEFAULT_ENV_PATH)  # {} if there is no file
     out = []
     for spec in OWNED_VARS:
-        value = os.environ.get(spec["key"], "")
+        value = os.environ.get(spec["key"], from_file.get(spec["key"])) or ""
         row = {"key": spec["key"], "secret": spec["secret"], "configured": bool(value)}
         if value:
             row["hint"] = _mask_hint(value, spec["secret"])
