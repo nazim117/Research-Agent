@@ -211,6 +211,8 @@ The active API is served by `services/chat-agent/main.py`.
 | GET | `/projects/{project_id}/briefing` | Generate a project briefing |
 | GET | `/projects/{project_id}/sources` | List ingested sources |
 | POST | `/chat` | Chat with project memory and RAG |
+| POST | `/research` | One agent searches step by step, then answers |
+| POST | `/research/deep` | Plans, researches the parts in parallel, checks for gaps and writes a cited report. Takes minutes |
 | GET | `/memory/search` | Debug semantic conversation memory search |
 
 ## Configuration
@@ -364,6 +366,15 @@ Dashboard lint:
 cd clients/dashboard
 npm run lint
 ```
+
+## Branches
+
+- `dev` collects new work. Branch from it and open pull requests against it.
+- `main` holds only features that have been tested by hand. `dev` is merged
+  into `main` once its features have been tried out.
+
+CI runs for both branches. `main` is GitHub's default branch, so choose `dev`
+as the base when you open a pull request.
 
 ## Known Implementation Notes
 

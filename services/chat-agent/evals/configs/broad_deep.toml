@@ -1,0 +1,13 @@
+# /research/deep on broad questions, whose answers are spread over several
+# passages and documents.  Compare with broad_agent.toml and
+# broad_agent_long.toml.
+dataset = "../datasets/meadow-broad/dataset.toml"
+mode = "deep"
+chunk_size = 500
+chunk_overlap = 50
+top_k = 3
+agent_max_steps = 6
+agent_max_tokens = 60000
+deep_max_questions = 4
+deep_max_rounds = 3
+deep_max_tokens = 300000

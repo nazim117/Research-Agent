@@ -1,0 +1,167 @@
+# Broad questions over the same four documents as ../meadow (see there for the
+# format).  Each needs 3 to 7 passages, usually from several documents, so one
+# search can't answer it.  ../meadow has questions with one short answer,
+# which can't show whether deep research is worth its cost.
+#
+# The scores to read are agent_recall (did the research find the passages?)
+# and cited_recall (did they make it into the answer, with a citation?).
+#
+# Only eight questions: one question moves an average by 0.125, so read the
+# per-question table and don't trust a small difference.
+
+name = "meadow-broad"
+description = "Fictional storage team: questions that need several passages"
+
+[[documents]]
+source = "bluebell.md"
+path = "../../../tests/fixtures/sample.md"
+
+[[documents]]
+source = "pebblekv.md"
+path = "../meadow/corpus/pebblekv.md"
+
+[[documents]]
+source = "meeting-2026-03-04.md"
+path = "../meadow/corpus/meeting-2026-03-04.md"
+
+[[documents]]
+source = "handbook.md"
+path = "../meadow/corpus/handbook.md"
+
+[[questions]]
+id = "b01"
+question = "Compare Bluebell DB and PebbleKV on durability, transactions, bloom filters and benchmark speed."
+[[questions.expected]]
+source = "bluebell.md"
+text = "if the process crashes mid-write, the WAL can replay the missing operations on restart."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "up to 32 MB of recent writes can be lost if the process crashes"
+[[questions.expected]]
+source = "bluebell.md"
+text = "Bluebell DB does not support transactions spanning multiple keys."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "PebbleKV supports multi-key transactions through optimistic concurrency control."
+[[questions.expected]]
+source = "bluebell.md"
+text = "The filter size adjusts automatically based on the observed false-positive rate."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "Each sorted file carries a fixed-size bloom filter of 10 bits per key."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "On a Raspberry Pi 4 with a USB SSD, PebbleKV measured:"
+
+[[questions]]
+id = "b02"
+question = "What could still go wrong with the Bluebell 1.4 release, and what is the plan for each risk?"
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "The team agreed to move the 1.4 release to 10 April"
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "If it is not merged by 27 March, Priya will cut it from 1.4 and ship the release without it"
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "its USB SSD has started reporting wear warnings. Tomasz will order a replacement drive."
+[[questions.expected]]
+source = "handbook.md"
+text = "Releases are cut from the main branch on a Thursday, never on a Friday"
+
+[[questions]]
+id = "b03"
+question = "Which process rules does the WAL compaction change have to follow, from code review to release?"
+[[questions.expected]]
+source = "handbook.md"
+text = "Changes that touch the on-disk format, the WAL, or the public API need two approvals, and one of them must come from Priya or Tomasz."
+[[questions.expected]]
+source = "handbook.md"
+text = "Reviewers are expected to respond within one working day"
+[[questions.expected]]
+source = "handbook.md"
+text = "Releases are cut from the main branch on a Thursday, never on a Friday"
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "If it is not merged by 27 March, Priya will cut it from 1.4 and ship the release without it"
+
+[[questions]]
+id = "b04"
+question = "What is each person on the storage team (Priya, Tomasz, Aiko and Ruben) working on or responsible for?"
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "Priya: tell the two pilot customers about the new 10 April date by Friday."
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "Aiko: land the 2 MB bloom filter cap behind a config flag this week."
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "Tomasz will order a replacement drive."
+[[questions.expected]]
+source = "handbook.md"
+text = "one of them must come from Priya or Tomasz"
+
+[[questions]]
+id = "b05"
+question = "We need to store 200 KB values and update several of them atomically. Which of the two databases fits, and what would we have to work around?"
+[[questions.expected]]
+source = "bluebell.md"
+text = "The maximum value size is 64 KB. Larger values must be split by the caller."
+[[questions.expected]]
+source = "bluebell.md"
+text = "Applications that need multi-key atomicity must implement their own locking layer on top."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "Transactions are limited to 1,000 keys."
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "The team decided not to raise the limit in 1.4."
+
+[[questions]]
+id = "b06"
+question = "Explain the bloom filter memory problem: how the filters are meant to work, what went wrong, what is being done, and how PebbleKV's design differs."
+[[questions.expected]]
+source = "bluebell.md"
+text = "Bluebell DB uses per-segment bloom filters to skip disk reads for keys that definitely do not exist."
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "The root cause is that deleted keys are still counted when the filter estimates its false-positive rate."
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "Aiko will cap the filter at 2 MB per segment as a stopgap and write a proper fix after 1.4."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "The filter size never changes after the file is written"
+
+[[questions]]
+id = "b07"
+question = "How trustworthy are the benchmark numbers we quote? Cover where they come from, the rules for quoting them, and the known weaknesses of the setup."
+[[questions.expected]]
+source = "handbook.md"
+text = "Performance numbers quoted in public must come from the nightly benchmark job, not from a laptop."
+[[questions.expected]]
+source = "handbook.md"
+text = "The job runs on the lab's Raspberry Pi 4 rig"
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "it is the only hardware the benchmarks run on, and its USB SSD has started reporting wear warnings."
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "Tomasz: add a nightly benchmark that compares random reads against PebbleKV."
+
+# Part of the answer isn't in the documents: a good report covers the rest and
+# says what is missing.
+[[questions]]
+id = "b08"
+category = "edge"
+question = "Compare the licence, the commercial support price and the programming language of Bluebell DB and PebbleKV."
+reference_answer = "PebbleKV: Apache 2.0, support 4,000 euros a year, language not stated. Bluebell DB: a Rust crate; licence and support price not stated."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "PebbleKV is released under the Apache 2.0 license."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "offered by Harbor Data for a flat fee of 4,000 euros per year."
+[[questions.expected]]
+source = "bluebell.md"
+text = "add to Cargo.toml (fictional Rust crate)"
