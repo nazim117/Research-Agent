@@ -398,6 +398,38 @@ def system_prompt(tools: list[Tool], max_steps: int) -> str:
     )
 
 
+# How much of one earlier message the agent gets.  It is sent again with every
+# step, and an earlier answer can be a long report.
+_EARLIER_CHARS = 1_500
+
+
+def after_conversation(question: str, tools: list[Tool], max_steps: int, earlier: list[dict]) -> Start | None:
+    """Where to begin when the question follows on from earlier messages
+    ({"role", "content"}, oldest first), or None when there are none.
+
+    They go in one message instead of as turns of their own: their answers are
+    plain text, and models copy that format instead of replying in JSON.
+    """
+    if not earlier:
+        return None
+    lines = []
+    for m in earlier:
+        text = m["content"]
+        if len(text) > _EARLIER_CHARS:
+            text = text[:_EARLIER_CHARS] + " (cut off here)"
+        lines.append(f"{'User' if m['role'] == 'user' else 'You'}: {text}")
+    return Start([
+        {"role": "system", "content": system_prompt(tools, max_steps)},
+        {"role": "user", "content": (
+            "Earlier in this conversation:\n\n" + "\n\n".join(lines) + "\n\n"
+            "Use this only to understand what my next message refers to, and name that in your "
+            "searches and questions.  It is not a source: look facts up again, and don't copy "
+            "its [N] numbers.  If my next message is about something else, ignore it."
+        )},
+        {"role": "user", "content": question},
+    ])
+
+
 FINAL_STEP_IGNORED = "did not answer on the final step"
 
 _RESCUE_NOTE = (
