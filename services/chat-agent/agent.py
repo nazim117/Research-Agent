@@ -97,6 +97,9 @@ class Tool:
     name: str
     description: str                                  # shown to the model, args included
     run: Callable[[dict], Awaitable[list[Source] | Delegated]]
+    # A place the user added as a source, such as "their Notion workspace".  The
+    # model may not say that something can't be found before it looked there.
+    must_search: str = ""
 
 
 def query_arg(args: dict) -> str:
@@ -306,6 +309,21 @@ class Citation:
     text: str
 
 
+# [3], and [1, 2], which models also write.
+CITE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+CODE = re.compile(r"(```.*?```|`[^`\n]*`)", re.DOTALL)
+
+
+def refs_in(match: re.Match) -> list[int]:
+    return [int(n) for n in match[1].split(",")]
+
+
+def cited_refs(text: str) -> list[int]:
+    """Every source number `text` cites, in order.  Code is skipped: items[1]
+    in a code sample is not a citation."""
+    return [n for m in CITE.finditer(CODE.sub(" ", text)) for n in refs_in(m)]
+
+
 @dataclass
 class Start:
     """Where a run begins, when that is not just a question (see /chat)."""
@@ -397,6 +415,11 @@ def system_prompt(tools: list[Tool], max_steps: int) -> str:
             "   read_page, and use the newest entry on it.  If you can't open one, "
             "   say which source and date your answer rests on."
         )
+    elsewhere = "".join(
+        f"   {t.must_search[0].upper()}{t.must_search[1:]} is one of the user's sources too.  Search it "
+        f"   with {t.name} whenever the documents don't have the answer.\n"
+        for t in tools if t.must_search
+    )
     return (
         "You are a research assistant.  You answer the user's question by "
         "using tools to look things up, one step at a time.\n\n"
@@ -405,7 +428,9 @@ def system_prompt(tools: list[Tool], max_steps: int) -> str:
         "1. Tool results come back numbered, e.g. [1], [2].  Numbers never change "
         "   between steps.  Cite them in your answer, e.g. \"... in March [2].\"\n"
         "2. Answer only from tool results.  If they do not contain the answer, "
-        "   say plainly that you could not find it.\n"
+        "   say plainly that you could not find it, and stop there: no suggestions "
+        "   or offers.\n"
+        f"{elsewhere}"
         "3. If a search finds nothing useful, try different words.  Never repeat "
         "   a query you already ran.\n"
         "4. If the question asks about several things, look each of them up once "
@@ -461,6 +486,20 @@ _FINAL_STEP_NOTE = (
     "This is your last step.  Do not use a tool: reply with your final answer "
     'now, as {"thought": "...", "answer": "..."}, using the results you have.'
 )
+
+
+
+def _search_there(unsearched: dict[str, str]) -> str:
+    return "  ".join(f"You have not searched {where} yet: use {tool} next." for tool, where in unsearched.items())
+
+
+def _unsearched_note(unsearched: dict[str, str]) -> str:
+    return (
+        f"Your answer cites no source.  {_search_there(unsearched)}\n"
+        "Only if the message needs no sources (a greeting, or a request about this "
+        "conversation), give the same answer again.\n"
+        "Reply with one JSON object, as before."
+    )
 
 
 # The end of an {"answer": "..."} reply, and the escapes that can be in it.
@@ -575,6 +614,9 @@ async def run_agent(
     delegated = TokenUsage()         # its researchers' calls
     force_final = False
     checked = start.check is None
+    # Sources of the user's that were not searched yet: {tool: what it searches}.
+    unsearched = {t.name: t.must_search for t in tools if t.must_search}
+    reminded = False                 # that they were not
 
     def result(answer: str, stop_reason: str) -> AgentResult:
         total = _add(usage, delegated)
@@ -628,9 +670,17 @@ async def run_agent(
 
         if action is not None and "answer" in action:
             answer = _answer_text(action)
-            problem = "" if checked or final else start.check(answer, numbers.citations)
+            problem = ""
+            if not final:
+                cites = {c.ref for c in numbers.citations}.intersection(cited_refs(answer))
+                if unsearched and not cites:
+                    # Told twice that it needs no source (a greeting): it stands.
+                    problem = "" if reminded else _unsearched_note(unsearched)
+                    reminded = True
+                elif not checked:
+                    problem = start.check(answer, numbers.citations)
+                    checked = bool(problem)
             if problem:
-                checked = True
                 step.observation = trace_text(problem)
                 messages.append({"role": "user", "content": problem})
             await emit(step_done_event(step))
@@ -693,6 +743,7 @@ async def run_agent(
                 "another tool, or answer with what you have."
             )
         else:
+            unsearched.pop(step.tool, None)
             try:
                 found = await by_name[step.tool].run(step.args)
             except ToolError as exc:
@@ -716,6 +767,8 @@ async def run_agent(
                     observation = found.write(numbers.of)
                 else:
                     observation = numbers.show(found, step.tool)
+                    if not found and unsearched:
+                        observation += "  " + _search_there(unsearched)
 
         step.observation = trace_text(observation)
         left = limits.max_steps - n

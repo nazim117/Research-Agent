@@ -9,6 +9,7 @@ import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
 
+import agent
 import main
 import notion
 from agent import ToolError
@@ -289,3 +290,67 @@ async def test_a_chat_answer_from_notion(connected, switches, server):
     assert [name for name, _ in server.calls] == ["notion-search", "notion-fetch"]
     rules = llm.await_args_list[0].args[0][0]["content"]
     assert "Notion workspace is one of their sources" in rules
+
+
+def notion_search(log):
+    async def run(args):
+        log.append(args["query"])
+        return [agent.Source(PLAN_URL, 0, "Launch plan\nThe launch is on 14 March.")]
+    return agent.Tool("search_notion", "search_notion", run, must_search="the user's Notion workspace")
+
+
+def documents_without_the_answer():
+    return agent.Tool("search_documents", "search_documents", AsyncMock(return_value=[]))
+
+
+async def ask(*replies, tools, **kwargs):
+    llm = AsyncMock(side_effect=list(replies))
+    result = await agent.run_agent("When is the launch?", tools, llm, agent.AgentLimits(max_steps=6), **kwargs)
+    return result, llm
+
+
+async def test_not_found_does_not_count_before_notion_was_searched():
+    """What DeepSeek did: search the documents only, then say there is nothing."""
+    log = []
+    result, llm = await ask(
+        says(tool="search_documents", args={"query": "launch"}),
+        says(answer="Nothing about a launch in your documents."),
+        says(tool="search_notion", args={"query": "launch"}),
+        says(answer="On 14 March [1]."),
+        tools=[documents_without_the_answer(), notion_search(log)],
+    )
+    assert result.answer == "On 14 March [1]." and log == ["launch"]
+    told = [m["content"] for m in llm.await_args.args[0] if m["role"] == "user"]
+    assert "have not searched the user's Notion workspace yet: use search_notion" in told[1]  # after the empty search
+    assert "Your answer cites no source.  You have not searched" in told[2]
+
+
+async def test_an_answer_from_the_documents_needs_no_notion():
+    documents = agent.Tool("search_documents", "", AsyncMock(return_value=[agent.Source("a.md", 0, "14 March")]))
+    log = []
+    result, llm = await ask(
+        says(tool="search_documents", args={"query": "launch"}), says(answer="On 14 March [1]."),
+        tools=[documents, notion_search(log)],
+    )
+    assert result.answer == "On 14 March [1]." and log == [] and llm.await_count == 2
+
+
+async def test_a_greeting_is_asked_about_notion_only_once():
+    start = agent.Start([{"role": "user", "content": "hi"}], check=lambda *_: "no source")
+    result, llm = await ask(says(answer="Hello!"), says(answer="Hello!"), tools=[notion_search([])], start=start)
+    assert result.answer == "Hello!" and llm.await_count == 2
+
+
+async def test_nothing_in_notion_either_is_an_answer():
+    empty = agent.Tool("search_notion", "", AsyncMock(return_value=[]), must_search="the user's Notion workspace")
+    result, llm = await ask(
+        says(tool="search_notion", args={"query": "launch"}), says(answer="I could not find it."), tools=[empty],
+    )
+    assert result.answer == "I could not find it." and llm.await_count == 2
+
+
+def test_both_prompts_name_notion_only_when_it_is_on():
+    tools = [documents_without_the_answer(), notion_search([])]
+    for prompt in (agent.system_prompt, main.chat_pipeline.loop_instructions):
+        assert "Notion workspace is one of" in prompt(tools, 6)
+        assert "Notion" not in prompt(tools[:1], 6)

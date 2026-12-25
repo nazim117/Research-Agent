@@ -247,6 +247,8 @@ with the official SDK (`mcp`): OAuth through `OAuthApp`, tokens in
 itself could also write), a page can be read only after a search, a page that
 was read, or the user mentioned it, and Notion is off in every project until
 the user turns it on there (`ProjectConnections`, table `project_connections`).
+The model may not say that something can't be found before it searched Notion:
+`Tool.must_search`, checked in `run_agent`. `/chat` gets two extra steps for it.
 `main._connected_tools` adds the tools to `/chat` and `/research`;
 `/research/deep` and the evals don't get them. Sign-in returns to
 `PUBLIC_BASE_URL` (default `http://localhost:8090`), and a cookie ties it to

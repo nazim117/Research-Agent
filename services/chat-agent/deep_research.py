@@ -52,6 +52,8 @@ from fastapi import HTTPException
 
 import agent
 from agent import (
+    CITE,
+    CODE,
     AgentLimits,
     AgentStep,
     Citation,
@@ -61,6 +63,8 @@ from agent import (
     Source,
     Tool,
     ToolError,
+    cited_refs,
+    refs_in,
 )
 from llm import LLMResult, TokenUsage
 
@@ -229,28 +233,13 @@ def _tokens(messages: list[dict]) -> int:
 
 # ─── Citations ────────────────────────────────────────────────────────────────
 
-# [3], and [1, 2], which models also write.
-_CITE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
-_CODE = re.compile(r"(```.*?```|`[^`\n]*`)", re.DOTALL)
-
-
-def _refs(match: re.Match) -> list[int]:
-    return [int(n) for n in match[1].split(",")]
-
-
-def cited_refs(text: str) -> list[int]:
-    """Every source number `text` cites, in order.  Code is skipped: items[1]
-    in a code sample is not a citation."""
-    return [n for m in _CITE.finditer(_CODE.sub(" ", text)) for n in _refs(m)]
-
-
 def _renumber(text: str, new_ref: Callable[[int], int | None]) -> str:
     """Rewrite the citations in `text`, dropping those new_ref returns None for."""
     def swap(m: re.Match) -> str:
-        return "".join(f"[{r}]" for n in _refs(m) if (r := new_ref(n)) is not None)
+        return "".join(f"[{r}]" for n in refs_in(m) if (r := new_ref(n)) is not None)
 
-    parts = _CODE.split(text)       # the odd ones are code
-    return "".join(p if i % 2 else _CITE.sub(swap, p) for i, p in enumerate(parts))
+    parts = CODE.split(text)       # the odd ones are code
+    return "".join(p if i % 2 else CITE.sub(swap, p) for i, p in enumerate(parts))
 
 
 def merge_findings(findings: list[Finding], max_chars: int) -> tuple[list[Citation], list[Finding]]:

@@ -29,13 +29,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from fastapi import HTTPException
 
 import agent
-from deep_research import cited_refs
+from agent import cited_refs
 from llm import LLMResult
 from rag import Chunk, Retriever
 from web_pages import UrlAllowlist
@@ -220,24 +220,28 @@ _SOURCES_ONLY = (
 )
 
 
-_NOTION = (
-    "The user's Notion workspace is one of their sources too, and it has not been searched "
-    "yet.  If the documents below don't fully answer the question, use search_notion before "
-    "you say that something can't be found.\n\n"
+_NOT_ENOUGH = (
+    "- If it does not, search in other words before you say that something can't be "
+    "found."
+)
+_NOT_ENOUGH_NOTION = (
+    "- If it does not, use search_notion next.  The user's Notion workspace is one of "
+    "their sources too, and it has not been searched yet.\n"
+    "- If that does not help either, search in other words before you say that something "
+    "can't be found."
 )
 
 
 def loop_instructions(tools: list[agent.Tool], max_steps: int) -> str:
     """What build_prompt adds when the model may search again."""
-    notion = _NOTION if any(t.name == "search_notion" for t in tools) else ""
+    notion = any(t.name == "search_notion" for t in tools)
     return (
-        f"{agent.tool_instructions(tools)}\n\n{notion}"
+        f"{agent.tool_instructions(tools)}\n\n"
         "The documents were already searched once, with the user's message as the query.  "
         "What that found is below.\n"
         "- If it answers the question, answer now.\n"
-        "- If it does not, search in other words before you say that something can't be "
-        "found.  Do the same when the message only makes sense with the conversation: "
-        "put what it refers to in the query.\n"
+        f"{_NOT_ENOUGH_NOTION if notion else _NOT_ENOUGH}  Do the same when the message only "
+        "makes sense with the conversation: put what it refers to in the query.\n"
         "- If the question is about several things, search for each one that is missing.\n"
         "- Never repeat a search.\n"
         f"- You have at most {max_steps} steps in total, the last one for your answer."
@@ -562,10 +566,11 @@ async def run_chat(
 
     await emit(_first_search_events(message))
     ctx = await retrieve(deps, project_id, session_id, message, web_search)
-    tools = [
-        *production_tools(deps, project_id, web=False),
-        *await connected_tools(deps, project_id, message),
-    ]
+    connected = await connected_tools(deps, project_id, message)
+    tools = [*production_tools(deps, project_id, web=False), *connected]
+    if connected:
+        # An outside source takes steps of its own: search it, then read a page.
+        limits = replace(limits, max_steps=limits.max_steps + 2)
     prompt = build_prompt(message, session_id, ctx, loop_instructions(tools, limits.max_steps))
     await emit(_first_search_events(message, prompt))
 

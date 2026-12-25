@@ -133,6 +133,7 @@ def notion_tools(connection: Connection, question: str = "", page_chars: int = 1
                 "whenever the documents don't have the answer."
             ),
             run=search,
+            must_search="the user's Notion workspace",
         ),
         Tool(
             name="read_notion_page",
