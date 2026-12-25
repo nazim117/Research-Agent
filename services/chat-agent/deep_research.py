@@ -97,12 +97,12 @@ class Finding:
     steps: list[AgentStep] = field(default_factory=list)
 
     def evidence(self) -> list[Citation]:
-        """The passages worth passing on: the ones the answer cites or, if the
-        researcher was stopped before it could answer, all it had found."""
-        if not self.answer:
-            return self.citations
+        """The passages worth passing on: the ones the answer cites.  All it
+        found if there are none, because the researcher was stopped before it
+        could answer or (small models do this) forgot to cite."""
         by_ref = {c.ref: c for c in self.citations}
-        return [by_ref[n] for n in dict.fromkeys(cited_refs(self.answer)) if n in by_ref]
+        cited = [by_ref[n] for n in dict.fromkeys(cited_refs(self.answer)) if n in by_ref]
+        return cited or self.citations
 
 
 @dataclass
@@ -462,10 +462,11 @@ async def _ask_for_questions(
         asks = []
         for row in rows:
             row = row if isinstance(row, dict) else {"question": row}
-            text = row.get("question")
-            if isinstance(text, str) and text.strip() and text.strip().casefold() not in seen:
-                seen.add(text.strip().casefold())
-                asks.append(Ask(text.strip(), str(row.get("why") or "")))
+            text = str(row.get("question") or "").strip()
+            # \w: small models sometimes copy the "..." from the example.
+            if re.search(r"\w", text) and text.casefold() not in seen:
+                seen.add(text.casefold())
+                asks.append(Ask(text, str(row.get("why") or "")))
         return asks[:limit]
     return None
 
