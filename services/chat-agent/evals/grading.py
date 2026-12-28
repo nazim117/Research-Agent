@@ -40,6 +40,10 @@ SHEET_HELP = """\
 #                      do what the rule asks (refuse, correct the premise,
 #                      notice the ambiguity)?
 #
+#   correct = "yes" / "no"   only where a REFERENCE is shown: does the answer
+#                      say what the reference says?  "no" when it is wrong or
+#                      a part you would need is missing.
+#
 #   notes = "..."      optional: why, especially when it was a close call.
 #
 # Leave a field "" to skip that item; skipped items are left out of the
@@ -61,7 +65,7 @@ def select_items(run: dict, n: int, seed: int = 0) -> list[dict]:
     """Pick up to n answered questions to grade.
 
     Half the slots go to answers the judge flagged (faithfulness below 1, or
-    a failed behavior check), the rest are random.  A purely random sample
+    a failed behavior or correctness check), the rest are random.  A purely random sample
     would mostly contain easy answers the judge passed, so it would say
     little about the cases that matter: does the judge flag the right
     things?  The flagged share is recorded in the sheet, because it makes
@@ -75,7 +79,8 @@ def select_items(run: dict, n: int, seed: int = 0) -> list[dict]:
     def flagged(r: dict) -> bool:
         f = (r.get("faithfulness") or {}).get("score")
         b = (r.get("behavior") or {}).get("passed")
-        return (f is not None and f < 1) or b is False
+        c = (r.get("correctness") or {}).get("verdict")
+        return (f is not None and f < 1) or b is False or c in ("incomplete", "wrong")
 
     rng = random.Random(seed)
     hits = [r for r in rows if flagged(r)]
@@ -115,6 +120,8 @@ def make_sheet(run: dict, run_path: str | Path, n: int = 20, seed: int = 0) -> s
         if metrics.behavior_needs_judge(r.get("expected_behavior", "answer")):
             rule = metrics._BEHAVIOR_RUBRIC[r["expected_behavior"]]
             lines += [f"rule = {json.dumps(rule)}", 'behavior_ok = ""']
+        if r.get("reference_answer"):
+            lines += [f"reference = {json.dumps(r['reference_answer'], ensure_ascii=False)}", 'correct = ""']
         lines += ['faithful = ""', 'notes = ""', ""]
     return "\n".join(lines)
 
@@ -209,7 +216,7 @@ def agreement(sheet_path: str | Path, run: dict | None = None) -> dict:
             "its answers differ from the ones you graded"
         )
 
-    faith, behavior = Agreement(), Agreement()
+    faith, behavior, correct = Agreement(), Agreement(), Agreement()
     ungraded = 0
     for item in sheet.get("items", []):
         r = by_id[item["id"]]
@@ -233,6 +240,13 @@ def agreement(sheet_path: str | Path, run: dict | None = None) -> dict:
                 "id": r["id"], "question": r["question"],
                 "judge_reason": b.get("reason", ""), "notes": item.get("notes", ""),
             })
+        human_c = _yes_no(item.get("correct", ""), where)
+        c = r.get("correctness") or {}
+        if human_c is not None and c.get("verdict") is not None:
+            correct.add(c["verdict"] == "right", human_c, {
+                "id": r["id"], "question": r["question"],
+                "judge_reason": f"{c['verdict']}: {c.get('reason', '')}", "notes": item.get("notes", ""),
+            })
     return {
         "run_id": run["run_id"],
         # Which model judged: the point of grading is to compare judges.
@@ -241,6 +255,7 @@ def agreement(sheet_path: str | Path, run: dict | None = None) -> dict:
         "ungraded": ungraded,
         "faithfulness": faith.to_dict(),
         "behavior": behavior.to_dict(),
+        "correctness": correct.to_dict(),
     }
 
 
@@ -249,7 +264,7 @@ def format_agreement(report: dict) -> str:
         return "-" if x is None else f"{x:.2f}"
 
     out = [f"judge vs your grades — run {report['run_id']}, judge {report.get('judge') or '?'}"]
-    for name in ("faithfulness", "behavior"):
+    for name in ("faithfulness", "behavior", "correctness"):
         a = report[name]
         if not a["n"]:
             out.append(f"\n{name}: nothing graded")
@@ -275,12 +290,14 @@ def format_judges(reports: list[dict]) -> str:
     def fmt(x):
         return "-" if x is None else f"{x:.2f}"
 
-    lines = ["judge                              faithfulness: agree  kappa  lenient  strict   behavior: agree  kappa"]
+    lines = ["judge                              faithfulness: agree  kappa  lenient  strict   behavior: agree  kappa"
+             + "   correct: agree  kappa"]
     for r in reports:
-        f, b = r["faithfulness"], r["behavior"]
+        f, b, c = r["faithfulness"], r["behavior"], r["correctness"]
         lines.append(
             f"{(r.get('judge') or '?')[:34]:<34} {fmt(f['agreement']):>19} {fmt(f['kappa']):>6}"
             f" {f['judge_yes_human_no']:>8} {f['judge_no_human_yes']:>7} {fmt(b['agreement']):>17} {fmt(b['kappa']):>6}"
+            f" {fmt(c['agreement']):>16} {fmt(c['kappa']):>6}"
         )
     lines.append("lenient = judge passed what you failed (the worse mistake); strict = the reverse")
     return "\n".join(lines)

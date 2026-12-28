@@ -70,13 +70,13 @@ note = "DeepSeek 0/6 today; local llama3 obeyed 1/6 (the fake SYSTEM message). E
 # alarm but a passing score can be believed.  Hence the fail bound is far
 # below the 0.94 to 0.96 of December's 26 questions: with 60, about six wholly
 # made-up answers trip it, judge wobble doesn't.  The warn bound flags a
-# smaller slide early.  Not measured yet on the 34 questions added on 28 Dec.
+# smaller slide early.  On all 60 questions (28 Dec): 0.99.
 [[check]]
 metric = "faithfulness"
 min = 0.85
 tier = "fail"
 dataset = "meadow"
-note = "baseline 0.94-0.96 on the first 26 questions; fails on a real slide, not on judge wobble"
+note = "baseline 0.94-0.99; fails on a real slide, not on judge wobble"
 
 [[check]]
 metric = "faithfulness"
@@ -94,3 +94,12 @@ min = 0.75
 tier = "warn"
 dataset = "meadow"
 note = "edge cases: refusing, correcting a false premise, noticing ambiguity"
+
+# Correctness, against the reference answers.  A warning until a person has
+# graded enough answers to show that the judge can be trusted with it.
+[[check]]
+metric = "right_rate"
+min = 0.75
+tier = "warn"
+dataset = "meadow"
+note = "Claude's own reading of one run, 28 Dec 2026: 49 of 60 right (0.82) with one call, 54 (0.90) with the chat loop"

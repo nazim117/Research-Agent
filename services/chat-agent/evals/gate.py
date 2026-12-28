@@ -31,7 +31,7 @@ from pathlib import Path
 
 # Which metrics an LLM judge produces.  A gate may still put one on "fail",
 # but the report marks it, so the choice is visible.
-JUDGE_METRICS = {"faithfulness", "behavior_pass_rate"}
+JUDGE_METRICS = {"faithfulness", "behavior_pass_rate", "right_rate", "incomplete_rate", "wrong_rate"}
 
 
 @dataclass

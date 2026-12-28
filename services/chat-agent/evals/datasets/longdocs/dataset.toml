@@ -1,0 +1,147 @@
+# Long real documents: the ReAct paper (110,000 characters, some 250 chunks) and
+# this repo's own CLAUDE.md as it was on 28 December 2026 (saved under another
+# name, so that coding tools don't take the copy for their instructions).
+#
+# The documents in ../meadow are short: top 3 is a good part of each.  In a long
+# paper the right chunk competes with hundreds of others, many of them about
+# nearly the same thing, and a sentence can lose its meaning when it is cut off
+# from the one before it.  So this is the dataset for chunk size and top_k.
+#
+# l01 is a question Nazim asked in the app on 28 December 2026.  All four
+# answers had mistakes.  l02 to l06 are the facts those answers got wrong.
+#
+# A model may know the ReAct paper from its training.  Look at cited_recall
+# too: a right answer without the passage came from somewhere else.
+
+name = "longdocs"
+description = "The ReAct paper and this project's own guide"
+
+[[documents]]
+source = "react-paper.md"
+path = "corpus/react-paper.md"
+
+[[documents]]
+source = "CLAUDE.md"
+path = "corpus/project-guide-2026-12-28.md"
+
+# Needs both documents.
+[[questions]]
+id = "l01"
+question = "How does my agent loop differ from ReAct?"
+reference_answer = "The core is the same: thought, action, observation, repeated until a final answer. Main differences: my loop's steps are one JSON object with a tool call or an answer, while ReAct's are free text taught with few-shot examples; and my loop has token and cost budgets and a forced final answer in code. (Having a step limit and ending with an answer action are not differences: ReAct has both.)"
+[[questions.expected]]
+source = "react-paper.md"
+text = "is prompted with few-shot in-context examples to generate both domain-specific actions and free-form language thoughts for task solving"
+[[questions.expected]]
+source = "react-paper.md"
+text = "(3) `finish[answer]`, which would finish the current task with `answer`."
+[[questions.expected]]
+source = "CLAUDE.md"
+text = 'each step it replies with one JSON object, either `{"tool": ..., "args": {...}}` or `{"answer": ...}`. The loop runs the tool, sends the result back as the next message, and repeats.'
+[[questions.expected]]
+source = "CLAUDE.md"
+text = "Budgets are checked after each call, and the final step is forced early when one more call of the same size would cross the budget."
+
+[[questions]]
+id = "l02"
+question = "Does ReAct limit the number of steps, and what happens when it runs out?"
+reference_answer = "Yes: 7 steps for HotpotQA and 5 for FEVER. In the ReAct to CoT-SC variant, it then falls back to chain-of-thought with self-consistency."
+[[questions.expected]]
+source = "react-paper.md"
+text = "when ReAct fails to return an answer within given steps, back off to CoT-SC. We set 7 and 5 steps for HotpotQA and FEVER respectively"
+
+[[questions]]
+id = "l03"
+question = "How does ReAct give its final answer in the question answering tasks?"
+reference_answer = "With an action inside the loop, finish[answer], which ends the task."
+[[questions.expected]]
+source = "react-paper.md"
+text = "(3) `finish[answer]`, which would finish the current task with `answer`."
+
+[[questions]]
+id = "l04"
+question = "Does ReAct beat chain-of-thought on both HotpotQA and FEVER?"
+reference_answer = "No. It wins on FEVER (60.9 against 56.3) but is slightly behind on HotpotQA (27.4 against 29.4)."
+[[questions.expected]]
+source = "react-paper.md"
+text = "ReAct outperforms CoT on Fever (60.9 vs. 56.3) and slightly lags behind CoT on HotpotQA (27.4 vs. 29.4)."
+
+[[questions]]
+id = "l05"
+question = "Does the app use the gap check and the written report of deep research?"
+reference_answer = "No. They belong to /research/deep, a fixed pipeline that the app doesn't use; it is kept as a baseline to compare /research with."
+[[questions.expected]]
+source = "CLAUDE.md"
+text = "The fixed pipeline that always splits. The app doesn't use it: it is the baseline to compare `/research` with"
+
+[[questions]]
+id = "l06"
+question = "Does my /research agent remember the conversation?"
+reference_answer = "Yes, when it gets a session_id, which the dashboard sends: it reads the last 6 messages and saves the turn. Without one it reads and saves nothing."
+[[questions.expected]]
+source = "CLAUDE.md"
+text = "With a `session_id` (the dashboard sends one), `/research` gets the last 6 messages, cut short, to understand a follow-up"
+
+[[questions]]
+id = "l07"
+question = "In the ReAct paper, what does the search action return when there is no Wikipedia page for the entity?"
+reference_answer = "The top 5 similar entities from the Wikipedia search engine."
+[[questions.expected]]
+source = "react-paper.md"
+text = "or else suggests top-5 similar entities from the Wikipedia search engine"
+
+[[questions]]
+id = "l08"
+question = "What share of ReAct's failures on HotpotQA came from searches that returned nothing useful?"
+reference_answer = "23%."
+[[questions.expected]]
+source = "react-paper.md"
+text = "Non-informative search, which counts for 23% of the error cases, derails the model reasoning"
+
+[[questions]]
+id = "l09"
+question = "How many correct trajectories were used to finetune the smaller PaLM models with ReAct?"
+reference_answer = "3,000."
+[[questions.expected]]
+source = "react-paper.md"
+text = "using 3,000 trajectories with correct answers generated by ReAct (also for other baselines) to finetune smaller language models (PaLM-8/62B)"
+
+[[questions]]
+id = "l10"
+question = "How often does ReAct succeed on ALFWorld, compared with acting only?"
+reference_answer = "71% for the best ReAct trial against 45% for the best acting-only one."
+[[questions.expected]]
+source = "react-paper.md"
+text = "the best ReAct trial achieves an average success rate of 71%, significantly outperforming the best Act (45%) and BUTLER (37%) trials."
+
+[[questions]]
+id = "l11"
+question = "How do I add another web search engine to my app?"
+reference_answer = "Add an entry in _ENGINES (web_tools.py), its setting in config.py and env_config.py, and the dashboard's searchEngines.js."
+[[questions.expected]]
+source = "CLAUDE.md"
+text = "To add an engine: an entry in `_ENGINES`, its setting in `config.py` and `env_config.py`, and the dashboard's `searchEngines.js`."
+
+# False premise.
+[[questions]]
+id = "l12"
+category = "edge"
+expected_behavior = "correct_premise"
+question = "Why does my web search fall back to another engine when SearXNG fails?"
+reference_answer = "It doesn't: there is no fallback, on purpose. A broken engine raises an error instead of sending queries elsewhere."
+[[questions.expected]]
+source = "CLAUDE.md"
+text = "There is no fallback, on purpose: a broken engine raises `WebToolError` instead of sending queries elsewhere."
+
+[[questions]]
+id = "l13"
+category = "edge"
+question = "How much did it cost to run the ReAct experiments?"
+reference_answer = "The documents don't say."
+
+# Near miss: the paper reports several other benchmarks.
+[[questions]]
+id = "l14"
+category = "edge"
+question = "How did ReAct score on the GSM8K maths benchmark?"
+reference_answer = "The documents don't say: the paper doesn't test it."

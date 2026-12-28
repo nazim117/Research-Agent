@@ -517,3 +517,85 @@ async def judge_behavior(
         except (ValueError, json.JSONDecodeError) as exc:
             error = f"{exc}: {result.text[:200]!r}" + _CUT_NOTE * result.truncated
     return Behavior(None, "", usage, error=error)
+
+
+# ─── Correctness against the reference answer (LLM as judge) ──────────────────
+
+# Faithfulness and behavior can both pass a wrong answer.  "I couldn't find
+# it" makes no claims, so it is 100% faithful, also when the documents do hold
+# the answer.  Only a comparison with the reference answer shows that.
+VERDICTS = ("right", "incomplete", "wrong")
+
+_CORRECTNESS_SYSTEM = (
+    "You compare an ANSWER with a REFERENCE answer that is known to be correct. Grade only "
+    "what the QUESTION asks for.\n\n"
+    "right: the ANSWER gives the same answer as the REFERENCE. Other wording is fine, and so "
+    "are extra details that don't contradict the REFERENCE. It may leave out remarks in the "
+    "REFERENCE that the QUESTION does not ask for, such as text in brackets.\n"
+    "incomplete: nothing contradicts the REFERENCE, but a part that the QUESTION asks for, or "
+    "an exception that changes the answer, is missing or left open.\n"
+    "wrong: the ANSWER contradicts the REFERENCE, or says that the information was not found "
+    "although the REFERENCE has it, or gives an answer although the REFERENCE says that the "
+    "documents don't have one.\n\n"
+    "If the REFERENCE says that the documents don't say, an ANSWER that says it could not find "
+    "it is right.\n\n"
+    "Reply with JSON only, no other text, in exactly this shape:\n"
+    '{"reason": "<one short sentence>", "verdict": "right"}\n'
+    'verdict is "right", "incomplete" or "wrong".'
+)
+
+
+@dataclass
+class Correctness:
+    verdict: str | None          # one of VERDICTS; None = the judge's reply was unusable
+    reason: str
+    usage: TokenUsage
+    error: str | None = None
+
+
+def correctness_material(question: str, reference: str, answer: str) -> str:
+    return f"QUESTION:\n{question}\n\nREFERENCE:\n{reference}\n\nANSWER:\n{answer}"
+
+
+def parse_correctness_reply(text: str) -> tuple[str, str]:
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if not match:
+        raise ValueError("no JSON object in judge reply")
+    data = json.loads(match.group(0))
+    verdict = str(data.get("verdict", "")).strip().lower()
+    if verdict not in VERDICTS:
+        raise ValueError(f"verdict must be one of {', '.join(VERDICTS)}, got {verdict!r}")
+    return verdict, str(data.get("reason", ""))
+
+
+async def judge_correctness(
+    llm: Callable[[list[dict]], Awaitable[LLMResult]],
+    question: str,
+    reference: str,
+    answer: str,
+    attempts: int = 2,
+) -> Correctness:
+    """Does the answer say what the reference answer says?
+
+    The judge doesn't see the excerpts: an answer can be true to them and
+    still wrong, because retrieval missed the passage that mattered.
+    """
+    messages = [
+        {"role": "system", "content": _CORRECTNESS_SYSTEM},
+        {"role": "user", "content": correctness_material(question, reference, answer)},
+    ]
+    usage = TokenUsage()
+    error = ""
+    for _ in range(attempts):
+        try:
+            result = await llm(messages)
+        except HTTPException as exc:
+            error = f"LLM error {exc.status_code}: {exc.detail}"
+            continue
+        usage = add_usage(usage, result.usage)
+        try:
+            verdict, reason = parse_correctness_reply(result.text)
+            return Correctness(verdict, reason, usage)
+        except (ValueError, json.JSONDecodeError) as exc:
+            error = f"{exc}: {result.text[:200]!r}" + _CUT_NOTE * result.truncated
+    return Correctness(None, "", usage, error=error)

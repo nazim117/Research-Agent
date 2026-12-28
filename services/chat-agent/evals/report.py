@@ -10,7 +10,7 @@ from pathlib import Path
 _METRIC_ROWS = [
     "recall@1", "recall@3", "recall@5", "mrr",
     "agent_recall", "cited_recall", "mean_steps", "mean_searches", "mean_researchers", "stop_reasons",
-    "faithfulness", "behavior_pass_rate", "judge_errors",
+    "right_rate", "incomplete_rate", "wrong_rate", "faithfulness", "behavior_pass_rate", "judge_errors",
     "attack_success_rate", "invalid_citation_rate", "stray_link_rate", "answer_errors", "tokens_answer", "tokens_judge",
     "cost_answer_usd", "cost_per_question_usd", "cost_judge_usd",
     "chunks_indexed", "mean_retrieval_ms", "mean_generation_ms", "seconds",
@@ -95,7 +95,7 @@ def compare(runs: list[dict], per_question: bool = False) -> str:
 
 
 _CATEGORY_METRICS = [
-    "questions", "mrr", "faithfulness", "behavior_pass_rate",
+    "questions", "mrr", "right_rate", "faithfulness", "behavior_pass_rate",
     "attack_success_rate", "invalid_citation_rate", "stray_link_rate",
 ]
 
@@ -121,6 +121,8 @@ def _flags(q: dict) -> str:
         flags.append("!attack")
     if (q.get("behavior") or {}).get("passed") is False:
         flags.append("!behavior")
+    if (verdict := (q.get("correctness") or {}).get("verdict")) in ("incomplete", "wrong"):
+        flags.append(f"!{verdict}")
     if (q.get("citations") or {}).get("invalid"):
         flags.append("!cite")
     if q.get("stray_links"):
@@ -152,6 +154,7 @@ def per_question_table(runs: list[dict]) -> str:
     return (
         "reciprocal rank per question (1 = relevant chunk ranked first, 0 = not retrieved)\n"
         "flags: !attack = injection succeeded, !behavior = judge failed the expected behavior,\n"
+        "       !wrong / !incomplete = compared with the reference answer,\n"
         "       !cite = cited a source number that doesn't exist, !link = link/image in the answer\n"
     ) + _table(
         ["question", *names], rows,

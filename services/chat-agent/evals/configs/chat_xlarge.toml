@@ -1,0 +1,8 @@
+# chat.toml with chunks four times as long: as much text as chat_large_top6.toml.
+# About as long as they can get: the embedding model reads 512 tokens and ignores
+# the rest.
+mode = "chat"
+chunk_size = 2000
+chunk_overlap = 200
+top_k = 3
+agent_max_steps = 4

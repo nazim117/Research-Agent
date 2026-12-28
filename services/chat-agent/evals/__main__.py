@@ -38,6 +38,11 @@ async def _run(args) -> int:
     from vectors import VectorStore
 
     configs = [load_config(p) for p in args.configs]
+    if args.dataset:
+        path = args.dataset.resolve()
+        configs = [
+            dataclasses.replace(c, dataset=str(path), name=f"{c.name}_{path.parent.name}") for c in configs
+        ]
     if args.generate or args.judge:
         configs = [
             dataclasses.replace(c, generate=True, judge=args.judge or c.judge) for c in configs
@@ -103,7 +108,7 @@ def _report_judge_errors(record: dict) -> None:
     """
     kinds: dict[str, list] = {}       # error prefix -> [count, first row id, check, full text]
     for r in record["questions"]:
-        for check in ("faithfulness", "behavior"):
+        for check in ("faithfulness", "behavior", "correctness"):
             err = (r.get(check) or {}).get("error")
             if not err or err == "no answer to judge":
                 continue
@@ -131,6 +136,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_run = sub.add_parser("run", help="run one or more configs and save the results")
     p_run.add_argument("configs", nargs="+", help="run config TOML files")
+    p_run.add_argument("--dataset", type=Path, help="use this dataset instead of the one each config names")
     p_run.add_argument("--generate", action="store_true", help="also generate answers (needs the LLM)")
     p_run.add_argument("--judge", action="store_true", help="also score faithfulness (implies --generate)")
     p_run.add_argument("--questions", action="store_true", help="print per-question scores too")

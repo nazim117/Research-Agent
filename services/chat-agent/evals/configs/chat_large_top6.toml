@@ -1,0 +1,6 @@
+# chat.toml with chunks twice as long and twice as many: four times the text.
+mode = "chat"
+chunk_size = 1000
+chunk_overlap = 100
+top_k = 6
+agent_max_steps = 4
