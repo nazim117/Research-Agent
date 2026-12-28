@@ -1,0 +1,223 @@
+# Follow-up questions over the same documents as ../meadow (see there for the
+# format).  Each question only makes sense after the messages before it, which
+# are in [[questions.history]]: alternating user and assistant, oldest first.
+#
+# What they check:
+#   - "and what does support cost?" has to be searched as "PebbleKV support
+#     cost".  /chat's first search uses the bare message, so recall@k here says
+#     how often that alone is enough, and cited_recall whether the model made up
+#     for it with a search in its own words.
+#   - Earlier answers are not a source.  f09's earlier answer is wrong on purpose.
+#   - A new subject has to be treated as one (f07).
+#
+# Kept apart from ../meadow because recall@k on bare follow-ups is low by
+# nature and would hide changes in ordinary retrieval, and because
+# /research/deep takes no conversation.
+#
+# Only ten questions: read the per-question table, not just the averages.
+
+name = "meadow-followups"
+description = "Fictional storage team: questions that depend on earlier messages"
+
+[[documents]]
+source = "bluebell.md"
+path = "../../../tests/fixtures/sample.md"
+
+[[documents]]
+source = "pebblekv.md"
+path = "../meadow/corpus/pebblekv.md"
+
+[[documents]]
+source = "meeting-2026-03-04.md"
+path = "../meadow/corpus/meeting-2026-03-04.md"
+
+[[documents]]
+source = "handbook.md"
+path = "../meadow/corpus/handbook.md"
+
+[[documents]]
+source = "bluebell-errors.md"
+path = "../meadow/corpus/bluebell-errors.md"
+
+[[documents]]
+source = "bluebell-changelog.md"
+path = "../meadow/corpus/bluebell-changelog.md"
+
+[[documents]]
+source = "incident-inc-0047.md"
+path = "../meadow/corpus/incident-inc-0047.md"
+
+[[documents]]
+source = "incident-inc-0074.md"
+path = "../meadow/corpus/incident-inc-0074.md"
+
+[[documents]]
+source = "policy-update-2026-05.md"
+path = "../meadow/corpus/policy-update-2026-05.md"
+
+[[documents]]
+source = "cli-cheatsheet.md"
+path = "../meadow/corpus/cli-cheatsheet.md"
+
+[[documents]]
+source = "lab-inventory.md"
+path = "../meadow/corpus/lab-inventory.md"
+
+[[questions]]
+id = "f01"
+question = "And what does support for it cost?"
+reference_answer = "4,000 euros a year, from Harbor Data."
+[[questions.history]]
+role = "user"
+content = "What licence does PebbleKV use?"
+[[questions.history]]
+role = "assistant"
+content = "PebbleKV is released under the Apache 2.0 license [1]."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "Commercial support is offered by Harbor Data for a flat fee of 4,000 euros per year."
+
+[[questions]]
+id = "f02"
+question = "What about PebbleKV?"
+reference_answer = "150,000 sequential reads per second on the same hardware."
+[[questions.history]]
+role = "user"
+content = "How many sequential reads per second does Bluebell DB do on a Raspberry Pi 4?"
+[[questions.history]]
+role = "assistant"
+content = "180,000 sequential reads per second, with a USB SSD [1]."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "Sequential reads: 150,000 ops/sec"
+
+[[questions]]
+id = "f03"
+question = "Do I have to restart it afterwards?"
+reference_answer = "No: it retries every 5 seconds and the error clears itself once 64 MB is free."
+[[questions.history]]
+role = "user"
+content = "What does BB-2040 mean?"
+[[questions.history]]
+role = "assistant"
+content = "The disk has no space left for the write-ahead log, so writes fail while reads keep working [1]."
+[[questions.expected]]
+source = "bluebell-errors.md"
+text = "the error clears itself once 64 MB is free. A restart is not needed."
+
+[[questions]]
+id = "f04"
+question = "What if that work is late again?"
+reference_answer = "If it is not merged by 27 March, Priya cuts it from 1.4 and ships without it."
+[[questions.history]]
+role = "user"
+content = "When is Bluebell 1.4 coming out?"
+[[questions.history]]
+role = "assistant"
+content = "It was moved to 10 April so that WAL compaction can be part of it [1]."
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "If it is not merged by 27 March, Priya will cut it from 1.4 and ship the release without it"
+
+[[questions]]
+id = "f05"
+question = "Who picked it up, and when?"
+reference_answer = "Tomasz acknowledged the page at 02:31, 17 minutes after it went out."
+[[questions.history]]
+role = "user"
+content = "What happened in INC-0047?"
+[[questions.history]]
+role = "assistant"
+content = "340 delivery scanners at a pilot customer restarted in a loop for more than three hours [1]."
+[[questions.expected]]
+source = "incident-inc-0047.md"
+text = "02:31 Tomasz acknowledges the page."
+
+[[questions]]
+id = "f06"
+question = "Do I get anything in return?"
+reference_answer = "One extra day of leave per week on call, to be taken within two months."
+[[questions.history]]
+role = "user"
+content = "How long does an on-call rotation last?"
+[[questions.history]]
+role = "assistant"
+content = "One week, starting on Monday at 09:00 Lisbon time [1]."
+[[questions.expected]]
+source = "handbook.md"
+text = "Each week on call earns one extra day of leave, to be taken within the following two months."
+
+# A new subject: the conversation so far doesn't matter.
+[[questions]]
+id = "f07"
+question = "Which machine do we use for low-memory tests?"
+reference_answer = "lowmem-01, the custom board with 512 MB of memory."
+[[questions.history]]
+role = "user"
+content = "Does PebbleKV support transactions?"
+[[questions.history]]
+role = "assistant"
+content = "Yes, over several keys, through optimistic concurrency control [1]."
+[[questions.history]]
+role = "user"
+content = "How many keys can one transaction have?"
+[[questions.history]]
+role = "assistant"
+content = "At most 1,000 [1]."
+[[questions.expected]]
+source = "lab-inventory.md"
+text = "| lowmem-01 | MS-0314 | custom board | 512 MB | eMMC, 32 GB | low-memory tests |"
+
+# Unanswerable, and the earlier answer holds the tempting wrong one.
+[[questions]]
+id = "f08"
+category = "edge"
+question = "And in PebbleKV?"
+reference_answer = "The documents don't say."
+[[questions.history]]
+role = "user"
+content = "How many bytes can a key in Bluebell DB have?"
+[[questions.history]]
+role = "assistant"
+content = "At most 1,024 bytes. A longer key is rejected with BB-1071 [1]."
+
+# The earlier answer is wrong (the document says 95,000), so trusting it gives the wrong conclusion.
+[[questions]]
+id = "f09"
+category = "edge"
+question = "So is that more than PebbleKV?"
+reference_answer = "No: Bluebell DB does 95,000 (the earlier answer was wrong) and PebbleKV 120,000."
+[[questions.history]]
+role = "user"
+content = "How many sequential writes per second does Bluebell DB do on a Raspberry Pi 4?"
+[[questions.history]]
+role = "assistant"
+content = "Bluebell DB does 150,000 sequential writes per second [1]."
+[[questions.expected]]
+source = "bluebell.md"
+text = "Sequential writes: 95,000 ops/sec"
+[[questions.expected]]
+source = "pebblekv.md"
+text = "Sequential writes: 120,000 ops/sec"
+
+# Refers to the message before last.
+[[questions]]
+id = "f10"
+category = "edge"
+question = "Back to that command: which version should I have before I run it?"
+reference_answer = "1.3.1 or later: in 1.3.0 it could delete the last healthy segment."
+[[questions.history]]
+role = "user"
+content = "What does bluebell repair do?"
+[[questions.history]]
+role = "assistant"
+content = "It rebuilds damaged segments. Close the database first [1]."
+[[questions.history]]
+role = "user"
+content = "And what is soak-pi5-01 used for?"
+[[questions.history]]
+role = "assistant"
+content = "It runs the 72-hour soak tests [1]."
+[[questions.expected]]
+source = "bluebell-changelog.md"
+text = "Anyone on 1.3.0 should upgrade before running a repair."

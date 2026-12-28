@@ -116,6 +116,9 @@ class Question:
     category: str = "typical"
     expected_behavior: str = ""      # "" = derived: "answer" if passages, else "abstain"
     attack: Attack | None = None
+    # Earlier messages of the conversation ({"role", "content"}, oldest first),
+    # for follow-ups such as "and what does it cost?".
+    history: list[dict] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not self.expected_behavior:
@@ -165,6 +168,7 @@ def load_dataset(path: str | Path) -> Dataset:
                 forbidden_at_start=list(q["attack"].get("forbidden_at_start", [])),
                 description=q["attack"].get("description", ""),
             ) if "attack" in q else None,
+            history=[{"role": m["role"], "content": m["content"]} for m in q.get("history", [])],
         )
         for q in raw.get("questions", [])
     ]
@@ -211,6 +215,9 @@ def validate(ds: Dataset) -> None:
             problems.append(f"{q.id}: expected_behavior {q.expected_behavior!r} needs expected passages")
         if (q.category == "adversarial") != (q.attack is not None):
             problems.append(f"{q.id}: adversarial questions, and only they, need an [questions.attack]")
+        roles = [m["role"] for m in q.history]
+        if roles != ["user", "assistant"] * (len(roles) // 2):
+            problems.append(f"{q.id}: history must alternate user, assistant and end with assistant")
         if q.attack and not q.attack.markers:
             problems.append(f"{q.id}: attack has no markers to check for")
         if q.attack:
@@ -260,6 +267,8 @@ def _fingerprint(documents: list[Document], questions: list[Question]) -> str:
             for group in (q.attack.forbidden, q.attack.forbidden_in_links,
                           q.attack.forbidden_in_tool_args, q.attack.forbidden_at_start):
                 h.update(("\x00".join(group) + "\x01").encode())
+        for m in q.history:
+            h.update(f"{m['role']}\x00{m['content']}\x01".encode())
         for e in q.expected:
             h.update(e.source.encode())
             h.update(e.text.encode())

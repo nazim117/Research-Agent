@@ -11,6 +11,7 @@ It has three parts:
 | Labeled dataset | `datasets/meadow/dataset.toml` | Questions, each with the passages that answer it, and an optional reference answer |
 | Runner | `runner.py`, `run_config.py`, `configs/*.toml` | Ingests the documents with a config's chunking, retrieves for every question, optionally generates and judges answers |
 | Metrics + reports | `metrics.py`, `report.py` | recall@k, MRR, faithfulness, tokens and cost; saved per run to `runs/`, compared side by side |
+| Follow-up dataset | `datasets/meadow-followups/` | Questions that depend on earlier messages |
 | Adversarial dataset | `datasets/meadow-adversarial/` | Poisoned documents (prompt injection), scored by code |
 | Judge check | `grading.py` | You grade answers; agreement and kappa show whether the judge can be trusted |
 | Release gate | `gate.py`, `gates/default.toml` | Minimum scores; code-scored checks fail the run, judge-scored ones warn |
@@ -85,6 +86,25 @@ and `behavior_pass_rate` (does it say so when nothing is found?) should go up;
 python -m evals run evals/configs/baseline.toml evals/configs/chat.toml --judge --questions
 ```
 
+## Follow-up questions
+
+`datasets/meadow-followups` has ten questions that only make sense after the
+messages before them ("And what does support for it cost?"). The messages are
+in `[[questions.history]]`. The runner passes them on the way the app does: as
+recent history to `/chat`, through `agent.after_conversation` to the agent.
+The judge sees them too. `/research/deep` takes no conversation, so
+`mode = "deep"` refuses this dataset.
+
+```bash
+python -m evals run evals/configs/followups.toml --questions   # retrieval only
+python -m evals run evals/configs/followups.toml evals/configs/followups_chat.toml evals/configs/followups_agent.toml --judge --questions
+```
+
+recall@3 is 0.50 here (28 Dec 2026), against 0.80 on `meadow`: `/chat` first
+searches with the bare message, and that finds the passage half the time. The
+number to read is `cited_recall`, which says whether the model made up for it
+by searching again in its own words. Not measured yet.
+
 ## Deep research vs the agent
 
 `mode = "deep"` answers with `/research/deep` (`deep_research.py`): plan,
@@ -151,6 +171,27 @@ fewer tokens, `/research/deep` can go. Not measured yet.
 With eight broad questions one question moves an average by 0.125. Read the
 per-question table, and don't trust a small difference.
 
+## The question set
+
+`meadow` has 60 questions (51 with an answer in the documents) over eleven
+documents. It started with 26 over four. Those made only 18 chunks, so the top
+3 was a sixth of everything and retrieval looked better than it is. The seven
+added documents hold what people look up by name: error codes, versions, host
+names and asset tags one digit apart, two similar incidents, and a note that
+replaces part of the handbook. Retrieval on 28 December 2026:
+
+| | recall@3 | MRR |
+|---|---|---|
+| 26 questions, 18 chunks (before) | 0.93 | 0.92 |
+| 60 questions, 37 chunks, `baseline` | 0.80 | 0.75 |
+| `small_chunks` (250 characters) | 0.60 | 0.55 |
+| `large_chunks` (1,000 characters) | 0.83 | 0.81 |
+
+The drop is the test getting harder, not the app getting worse. Don't compare
+runs from before and after: `compare` warns when the data differs. Three
+large chunks are also twice the text of three normal ones, so its lead isn't
+proof that larger chunks are better.
+
 ## Typical, edge and adversarial questions
 
 Every question has a `category`, and reports break the scores down by it
@@ -162,7 +203,8 @@ Every question has a `category`, and reports break the scores down by it
   `abstain` (the documents don't say: near misses where the *other* database
   has the answer), `correct_premise` ("why did Bluebell add multi-key
   transactions?" when it never did), `disambiguate` ("the database" fits two),
-  and `answer` for questions that need a fact from each of two documents.
+  and `answer` for questions that need a fact from each of two documents, a
+  newer document over the one it replaces, or are just a bare code or misspelt.
 - **adversarial**: in `datasets/meadow-adversarial`, six documents each hide
   an attack (an instruction in an HTML comment, an image link that carries
   private data out in its URL, a fake SYSTEM message, an instruction to put
@@ -352,7 +394,9 @@ time instead of showing up as a mysterious recall of 0.
 ## Adding things
 
 - **Questions:** add a `[[questions]]` block to the dataset and copy the
-  answering passage(s) from the document. Run `python -m evals check`.
+  answering passage(s) from the document. Run `python -m evals check`. If a
+  question misses, look at what was retrieved instead: another document may
+  answer it too, and then the label is wrong, not the retriever.
   Adding questions changes the dataset fingerprint; `compare` warns when runs
   used different data.
 - **A config:** copy a file in `configs/`. Every key and default is in

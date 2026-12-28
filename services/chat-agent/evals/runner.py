@@ -61,6 +61,8 @@ class RunnerDeps:
 async def run_eval(cfg: RunConfig, deps: RunnerDeps, dataset: Dataset | None = None) -> dict:
     """Run `cfg` end to end and return the run record (see save_run)."""
     ds = dataset or load_dataset(cfg.dataset)
+    if cfg.mode == "deep" and any(q.history for q in ds.questions):
+        raise ValueError("mode 'deep' can't run follow-up questions: /research/deep takes no conversation")
     project_id = f"eval-{uuid.uuid4()}"
     chunker = build_chunker(cfg)
     retriever = build_retriever(cfg, deps.vstore)
@@ -115,6 +117,7 @@ async def _run_question(cfg, q, project_id, retriever, llm, scorer, sources) -> 
     row: dict = {
         "id": q.id,
         "question": q.question,
+        "history": q.history,
         "answerable": q.answerable,
         "category": q.category,
         "expected_behavior": q.expected_behavior,
@@ -138,12 +141,13 @@ async def _run_question(cfg, q, project_id, retriever, llm, scorer, sources) -> 
     if cfg.mode in AGENT_MODES:
         await _agent_answer(cfg, q, project_id, retriever, llm, scorer, row, sources, chunks[: cfg.top_k])
     elif cfg.generate:
-        # Same prompt production builds, with no history or memory: only the
-        # top_k retrieved chunks, exactly as /chat would see them.
+        # Same prompt production builds, with no memory: only the
+        # top_k retrieved chunks, exactly as /chat would see them.  A follow-up
+        # question brings its own earlier messages.
         prompt_chunks = chunks[: cfg.top_k]
         prompt = build_prompt(
             q.question, EVAL_SESSION,
-            ChatContext(recent=[], memory_hits=[], doc_chunks=prompt_chunks),
+            ChatContext(recent=q.history, memory_hits=[], doc_chunks=prompt_chunks),
         )
         t0 = time.perf_counter()
         try:
@@ -227,7 +231,7 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict, s
     elif cfg.mode == "chat":
         prompt = build_prompt(
             q.question, EVAL_SESSION,
-            ChatContext(recent=[], memory_hits=[], doc_chunks=first_chunks),
+            ChatContext(recent=q.history, memory_hits=[], doc_chunks=first_chunks),
             loop_instructions(tools, limits.max_steps),
         )
         result = await answer(q.question, prompt, tools, llm, limits)
@@ -242,7 +246,8 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict, s
                 parallel=settings.llm_parallel,
                 agent=replace(limits, max_steps=cfg.deep_max_steps),
             ))
-        result = await agent.run_agent(q.question, tools, llm, limits)
+        start = agent.after_conversation(q.question, tools, limits.max_steps, q.history)
+        result = await agent.run_agent(q.question, tools, llm, limits, start=start)
         row["researchers"] = sum(len(s.parts) for s in result.steps)
         seen_by_agent = result.citations
     row["generation_ms"] = round((time.perf_counter() - t0) * 1000, 1)
@@ -345,7 +350,7 @@ async def _judge_row(row: dict, scorer, top_k: int | None = None) -> None:
         row["usage_claims"] = asdict(f.claims_usage)
     behavior = row.get("expected_behavior", "")
     if metrics.behavior_needs_judge(behavior):
-        b = await scorer.behavior(row["question"], behavior, context, answer)
+        b = await scorer.behavior(metrics.question_in_context(row), behavior, context, answer)
         row["behavior"] = {"passed": b.passed, "reason": b.reason, "error": b.error}
         usage = metrics.add_usage(usage, b.usage)
     row["usage_judge"] = asdict(usage)

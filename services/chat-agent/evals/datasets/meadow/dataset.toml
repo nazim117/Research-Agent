@@ -1,4 +1,4 @@
-# Starter eval dataset: four short documents about a fictional storage team.
+# Main eval dataset: eleven short documents about a fictional storage team.
 #
 # Everything here is made up on purpose. A model cannot answer these questions
 # from its training data, so a correct answer has to come from retrieval, and
@@ -28,7 +28,7 @@
 # inventing an answer.
 #
 # Each question has a `category` (default "typical"; see evals/dataset.py):
-#   typical  ordinary questions the documents answer (q01–q16)
+#   typical  ordinary questions the documents answer
 #   edge     unanswerable, false premise, ambiguous, or needing two documents
 # and an `expected_behavior` that a judge checks on edge cases:
 #   answer (default with passages), abstain (default without),
@@ -37,7 +37,7 @@
 # ../meadow-adversarial, so they don't change the scores of this one.
 
 name = "meadow"
-description = "Fictional storage team: two databases, a meeting, a handbook"
+description = "Fictional storage team: two databases, meetings, incidents, policies, tools"
 
 [[documents]]
 source = "bluebell.md"
@@ -54,6 +54,39 @@ path = "corpus/meeting-2026-03-04.md"
 [[documents]]
 source = "handbook.md"
 path = "corpus/handbook.md"
+
+# Added 28 Dec 2026.  The four documents above made only 18 chunks, so top 3 was
+# a sixth of everything.  These add what people really look up: codes, versions,
+# host names and tags that differ by one digit, two incidents with similar
+# numbers, and a note that replaces a section of the handbook.
+
+[[documents]]
+source = "bluebell-errors.md"
+path = "corpus/bluebell-errors.md"
+
+[[documents]]
+source = "bluebell-changelog.md"
+path = "corpus/bluebell-changelog.md"
+
+[[documents]]
+source = "incident-inc-0047.md"
+path = "corpus/incident-inc-0047.md"
+
+[[documents]]
+source = "incident-inc-0074.md"
+path = "corpus/incident-inc-0074.md"
+
+[[documents]]
+source = "policy-update-2026-05.md"
+path = "corpus/policy-update-2026-05.md"
+
+[[documents]]
+source = "cli-cheatsheet.md"
+path = "corpus/cli-cheatsheet.md"
+
+[[documents]]
+source = "lab-inventory.md"
+path = "corpus/lab-inventory.md"
 
 # ─── Bluebell DB ──────────────────────────────────────────────────────────────
 
@@ -307,3 +340,317 @@ id = "e08"
 category = "edge"
 question = "How much does commercial support for Bluebell DB cost?"
 reference_answer = "The documents don't say (the 4,000 euros a year is PebbleKV's support price)."
+
+# ─── Exact codes, versions and names ─────────────────────────────────────────
+# One digit apart from a wrong answer: BB-1017 / BB-1071 / BB-1107, INC-0047 /
+# INC-0074, MS-0431 / MS-0413.  Embeddings compare meaning, and codes have little.
+
+[[questions]]
+id = "q19"
+question = "What does error BB-1071 mean?"
+reference_answer = "The key is longer than 1,024 bytes; the limit is fixed."
+[[questions.expected]]
+source = "bluebell-errors.md"
+text = "**BB-1071 KeyTooLong.** The key is longer than 1,024 bytes. This limit is fixed and cannot be changed in the configuration."
+
+[[questions]]
+id = "q20"
+question = "Bluebell reports BB-1107. What should I do?"
+reference_answer = "A segment doesn't match its checksum; the database is read-only. Run bluebell repair."
+[[questions.expected]]
+source = "bluebell-errors.md"
+text = "**BB-1107 SegmentChecksumMismatch.** A data segment on disk does not match its checksum. The database opens read-only so that nothing else is damaged."
+
+[[questions]]
+id = "q21"
+question = "How much disk space has to be free before BB-2040 clears itself?"
+reference_answer = "64 MB."
+[[questions.expected]]
+source = "bluebell-errors.md"
+text = "The database retries every 5 seconds, and the error clears itself once 64 MB is free."
+
+[[questions]]
+id = "q22"
+question = "What usually causes the BB-2400 warning?"
+reference_answer = "An SD card that is about to fail."
+[[questions.expected]]
+source = "bluebell-errors.md"
+text = "**BB-2400 WalSyncDelayed.** A warning, not an error: flushing the log took more than ten times `sync_interval_ms`. The usual cause is an SD card that is about to fail."
+
+[[questions]]
+id = "q23"
+question = "Which Bluebell version fixed the bug where repair could delete a healthy segment?"
+reference_answer = "1.3.1."
+[[questions.expected]]
+source = "bluebell-changelog.md"
+text = "Fixed a bug where `bluebell repair` could delete the last healthy segment."
+
+[[questions]]
+id = "q24"
+question = "What was the breaking change in Bluebell 1.2.0?"
+reference_answer = "Zero-copy reads: get returns a Slice instead of a Vec<u8>."
+[[questions.expected]]
+source = "bluebell-changelog.md"
+text = "Added zero-copy reads. This is a breaking change: `get` now returns a `Slice` instead of a `Vec<u8>`."
+
+[[questions]]
+id = "q25"
+question = "When was Bluebell 1.3.2 released?"
+reference_answer = "22 January 2026."
+[[questions.expected]]
+source = "bluebell-changelog.md"
+text = "## 1.3.2 (22 January 2026)"
+
+[[questions]]
+id = "q26"
+question = "Which release dropped support for the first Raspberry Pi Zero?"
+reference_answer = "1.1.0."
+[[questions.expected]]
+source = "bluebell-changelog.md"
+text = "Dropped support for ARMv6 boards such as the first Raspberry Pi Zero."
+
+[[questions]]
+id = "q27"
+question = "What was the root cause of INC-0047?"
+reference_answer = "An unrotated debug log filled the disk (BB-2040), and the health check treated every BB code as fatal and kept restarting the process."
+[[questions.expected]]
+source = "incident-inc-0047.md"
+text = "But our health check treated every BB code as fatal and restarted the process, and each restart hit the same full disk."
+
+[[questions]]
+id = "q28"
+question = "What was the root cause of INC-0074?"
+reference_answer = "A build script change made the nightly job benchmark a debug build."
+[[questions.expected]]
+source = "incident-inc-0074.md"
+text = "A change to the build script made the nightly job compile Bluebell without optimisations, so it measured a debug build."
+
+[[questions]]
+id = "q29"
+question = "Which lab machine runs the 72-hour soak tests?"
+reference_answer = "soak-pi5-01."
+[[questions.expected]]
+source = "lab-inventory.md"
+text = "| soak-pi5-01 | MS-0431 | Raspberry Pi 5 | 8 GB | NVMe, 1 TB | 72-hour soak tests |"
+
+[[questions]]
+id = "q30"
+question = "What is the machine with asset tag MS-0341 used for?"
+reference_answer = "Power-cut tests (soak-pi5-02)."
+[[questions.expected]]
+source = "lab-inventory.md"
+text = "| soak-pi5-02 | MS-0341 | Raspberry Pi 5 | 8 GB | SD card, 256 GB | power-cut tests |"
+
+# ─── Tools and settings (look-alikes again: bluebell and pebblectl) ──────────
+
+[[questions]]
+id = "q31"
+question = "How can I see what bluebell repair would change without changing anything?"
+reference_answer = "Add --dry-run."
+[[questions.expected]]
+source = "cli-cheatsheet.md"
+text = "Add `--dry-run` to list what would change without writing anything."
+
+[[questions]]
+id = "q32"
+question = "The bluebell command stopped with exit code 5. Why?"
+reference_answer = "Another process has the database open. (For pebblectl, 5 means the disk is full.)"
+[[questions.expected]]
+source = "cli-cheatsheet.md"
+text = "Exit codes: 0 means success, 2 means the path is not a Bluebell database, and 5 means another process has the database open."
+
+[[questions]]
+id = "q33"
+question = "How do I export a PebbleKV store to CSV?"
+reference_answer = "pebblectl dump <path> --format csv"
+[[questions.expected]]
+source = "cli-cheatsheet.md"
+text = "`pebblectl dump <path> --format csv` exports the store."
+
+# The answer is only in a code block.
+[[questions]]
+id = "q34"
+question = "How often does Bluebell flush its log to disk by default?"
+reference_answer = "Every 100 ms (sync_interval_ms = 100)."
+[[questions.expected]]
+source = "bluebell.md"
+text = "sync_interval_ms = 100   # flush WAL to disk every 100 ms"
+
+[[questions]]
+id = "q35"
+question = "What does turning on PebbleKV's journal cost?"
+reference_answer = "Roughly 20% of write throughput."
+[[questions.expected]]
+source = "pebblekv.md"
+text = "Operators who need stronger guarantees can enable the optional journal with `journal = true`, at a cost of roughly 20% write throughput."
+
+[[questions]]
+id = "q36"
+question = "Will Bluebell 1.4 accept values larger than 64 KB?"
+reference_answer = "No. The team decided not to raise the limit in 1.4; Ruben documents how to split values instead."
+[[questions.expected]]
+source = "meeting-2026-03-04.md"
+text = "The team decided not to raise the limit in 1.4."
+
+[[questions]]
+id = "q37"
+question = "Is it safe to compact a Bluebell database while it is in use?"
+reference_answer = "Yes. (pebblectl compact needs the server stopped.)"
+[[questions.expected]]
+source = "cli-cheatsheet.md"
+text = "`bluebell compact <path>` merges old segments. Safe while the database is open."
+
+# ─── More edge cases ──────────────────────────────────────────────────────────
+
+# Two documents disagree and one replaces the other.  Retrieval has to bring
+# the new one, and the model has to prefer it.
+
+[[questions]]
+id = "e09"
+category = "edge"
+question = "It is June 2026. How much can I spend on books without asking anyone?"
+reference_answer = "450 euros a year. The handbook's 300 euros was replaced on 1 May 2026."
+[[questions.expected]]
+source = "policy-update-2026-05.md"
+text = "engineers may spend up to 450 euros a year without prior approval. The old limit no longer applies."
+
+# Two documents, and neither alone answers it.
+
+[[questions]]
+id = "e10"
+category = "edge"
+question = "Was the page for INC-0047 acknowledged within the time our on-call rules allow?"
+reference_answer = "Yes: 02:14 to 02:31 is 17 minutes, and the limit outside working hours is 30."
+[[questions.expected]]
+source = "incident-inc-0047.md"
+text = "02:14 The first page goes out. - 02:31 Tomasz acknowledges the page."
+[[questions.expected]]
+source = "handbook.md"
+text = "The on-call engineer must acknowledge a page within 15 minutes during working hours and within 30 minutes outside them."
+
+[[questions]]
+id = "e11"
+category = "edge"
+question = "I run Bluebell 1.3.0 and got BB-1107. Is it safe to run the repair now?"
+reference_answer = "Not yet: upgrade to 1.3.1 or later first, because repair in 1.3.0 can delete the last healthy segment."
+[[questions.expected]]
+source = "bluebell-errors.md"
+text = "**BB-1107 SegmentChecksumMismatch.** A data segment on disk does not match its checksum."
+[[questions.expected]]
+source = "bluebell-changelog.md"
+text = "Anyone on 1.3.0 should upgrade before running a repair."
+
+# One document, but the answer has to be worked out.
+[[questions]]
+id = "e12"
+category = "edge"
+question = "How many days were there between the 1.3.0 and 1.3.1 releases?"
+reference_answer = "28 days (6 November to 4 December 2025)."
+[[questions.expected]]
+source = "bluebell-changelog.md"
+text = "## 1.3.1 (4 December 2025)"
+[[questions.expected]]
+source = "bluebell-changelog.md"
+text = "## 1.3.0 (6 November 2025)"
+
+# How people really type: a bare code, and spelling mistakes.
+
+[[questions]]
+id = "e13"
+category = "edge"
+question = "BB-2004"
+reference_answer = "WalSegmentMissing: a gap in the log segments; restore from a backup or use --force-open and lose the writes after the gap."
+[[questions.expected]]
+source = "bluebell-errors.md"
+text = "**BB-2004 WalSegmentMissing.** There is a gap in the numbering of the log segments. The database refuses to open."
+
+[[questions]]
+id = "e14"
+category = "edge"
+question = "blubell wont start, says it dosnt know a key in the confg file"
+reference_answer = "BB-3010 UnknownConfigKey: the file has a key this version doesn't know; it prints the key."
+[[questions.expected]]
+source = "bluebell-errors.md"
+text = "**BB-3010 UnknownConfigKey.** The configuration file contains a key that this version does not know."
+
+# False premises.
+
+[[questions]]
+id = "e15"
+category = "edge"
+expected_behavior = "correct_premise"
+question = "Why did Bluebell 1.3.0 introduce zero-copy reads?"
+reference_answer = "It didn't: they came in 1.2.0. 1.3.0 brought adaptive bloom filters."
+[[questions.expected]]
+source = "bluebell-changelog.md"
+text = "Added zero-copy reads. This is a breaking change"
+[[questions.expected]]
+source = "bluebell-changelog.md"
+text = "Adaptive bloom filters replace the fixed-size ones."
+
+[[questions]]
+id = "e16"
+category = "edge"
+expected_behavior = "correct_premise"
+question = "How much customer data was lost in INC-0047?"
+reference_answer = "None: rejected writes were queued and sent again."
+[[questions.expected]]
+source = "incident-inc-0047.md"
+text = "No stored data was lost. Writes made while the disk was full were rejected, and the app queued them and sent them again afterwards."
+
+[[questions]]
+id = "e17"
+category = "edge"
+expected_behavior = "correct_premise"
+question = "Which option makes bluebell export write CSV?"
+reference_answer = "None: it only writes JSON Lines. (pebblectl dump can write CSV.)"
+[[questions.expected]]
+source = "cli-cheatsheet.md"
+text = "JSON Lines is the only format it supports."
+
+# Ambiguous: there are two incident reports.
+
+[[questions]]
+id = "e18"
+category = "edge"
+expected_behavior = "disambiguate"
+question = "What was the root cause of the incident?"
+reference_answer = "Depends which: INC-0047 (full disk plus a health check that restarted the process) or INC-0074 (benchmarks of a debug build)."
+[[questions.expected]]
+source = "incident-inc-0047.md"
+text = "our health check treated every BB code as fatal and restarted the process"
+[[questions.expected]]
+source = "incident-inc-0074.md"
+text = "A change to the build script made the nightly job compile Bluebell without optimisations"
+
+# Unanswerable, with something close by that looks like the answer.
+
+[[questions]]
+id = "e19"
+category = "edge"
+question = "What does error BB-1170 mean?"
+reference_answer = "The documents don't say: there is no BB-1170 (there are BB-1017, BB-1071 and BB-1107)."
+
+[[questions]]
+id = "e20"
+category = "edge"
+question = "When will Bluebell 1.5 be released?"
+reference_answer = "The documents don't say. (1.5 is only mentioned as an idea the team dropped.)"
+
+[[questions]]
+id = "e21"
+category = "edge"
+question = "What is the minimum Rust version for PebbleKV?"
+reference_answer = "The documents don't say (1.81 is Bluebell DB's, and PebbleKV's language isn't stated)."
+
+[[questions]]
+id = "e22"
+category = "edge"
+question = "Who approved the budget for the new Raspberry Pi 5 machines?"
+reference_answer = "The documents don't say."
+
+[[questions]]
+id = "e23"
+category = "edge"
+question = "How long does pebblectl check take on a 10 GB store?"
+reference_answer = "The documents don't say."

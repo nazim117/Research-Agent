@@ -1,0 +1,11 @@
+# Follow-up questions through /research (see agent.toml), which gets the
+# earlier messages the way the app passes them on (agent.after_conversation).
+dataset = "../datasets/meadow-followups/dataset.toml"
+mode = "agent"
+chunk_size = 500
+chunk_overlap = 50
+top_k = 3
+agent_max_steps = 12
+agent_max_tokens = 120000
+agent_split = true
+deep_max_questions = 8
