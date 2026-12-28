@@ -140,7 +140,9 @@ Documents have no id of their own: a document is identified by its `source`
 label within a project. `document_state.py` records which sources a user has
 toggled off so RAG retrieval skips them without deleting chunks.
 `RAG_CHUNK_SIZE` / `RAG_CHUNK_OVERLAP` apply when a document is added: changing
-them leaves the old chunks as they are until it is ingested again.
+them leaves old chunks as they are. Ingesting a document again adds a second
+set next to the first (only transcripts replace), so delete it first; that also
+deletes its flashcards.
 
 ### Request flow for `POST /chat` (`chat_pipeline.py`)
 

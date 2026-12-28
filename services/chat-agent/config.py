@@ -148,7 +148,8 @@ class Settings(BaseSettings):
     # Ingest-time chunking: maximum characters per chunk, and how many
     # characters each chunk repeats from the end of the previous one so a
     # sentence split across a boundary stays findable.  Changing these only
-    # affects documents ingested afterwards — re-ingest to re-chunk old ones.
+    # affects documents ingested afterwards.  To re-chunk an old one, delete it
+    # and ingest it again (its flashcards are deleted with it).
     # Much longer doesn't help: the embedding model reads 512 tokens (about
     # 2,000 characters of plain English, fewer of code) and ignores the rest.
     rag_chunk_size: int = 1000
