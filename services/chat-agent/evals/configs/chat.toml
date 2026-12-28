@@ -1,9 +1,8 @@
 # /chat as the app runs it: the chunks the question itself finds, then up to
 # three more searches in the model's own words if those weren't enough.
-# Compare it with baseline.toml, which gets the same prompt but one LLM call:
-#   python -m evals run evals/configs/baseline.toml evals/configs/chat.toml --judge
+# chat_500.toml is the same with the chunks of baseline.toml.
 mode = "chat"
-chunk_size = 500
-chunk_overlap = 50
-top_k = 3
+chunk_size = 1000
+chunk_overlap = 100
+top_k = 6
 agent_max_steps = 4

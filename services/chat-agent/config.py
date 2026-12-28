@@ -141,14 +141,19 @@ class Settings(BaseSettings):
 
     # How many document chunks to retrieve per /chat request (before the
     # duplicate-text filter).  More chunks = more context but a longer prompt.
-    rag_top_k: int = 3
+    # This and the chunk size below gave the most right answers of the five
+    # settings compared in evals/README.md ("Long documents").
+    rag_top_k: int = 6
 
     # Ingest-time chunking: maximum characters per chunk, and how many
     # characters each chunk repeats from the end of the previous one so a
     # sentence split across a boundary stays findable.  Changing these only
-    # affects documents ingested afterwards — re-ingest to re-chunk old ones.
-    rag_chunk_size: int = 500
-    rag_chunk_overlap: int = 50
+    # affects documents ingested afterwards.  To re-chunk an old one, delete it
+    # and ingest it again (its flashcards are deleted with it).
+    # Much longer doesn't help: the embedding model reads 512 tokens (about
+    # 2,000 characters of plain English, fewer of code) and ignores the rest.
+    rag_chunk_size: int = 1000
+    rag_chunk_overlap: int = 100
 
     # Same idea for conversation memory hits.
     memory_score_threshold: float = 0.5

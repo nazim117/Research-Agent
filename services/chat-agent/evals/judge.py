@@ -97,6 +97,9 @@ class ChatScorer:
                        answer: str) -> metrics.Behavior:
         return await metrics.judge_behavior(self.llm, question, expected, context, answer)
 
+    async def correctness(self, question: str, reference: str, answer: str) -> metrics.Correctness:
+        return await metrics.judge_correctness(self.llm, question, reference, answer)
+
 
 def as_scorer(judge_or_llm: Any) -> Any:
     """A scorer as is; a bare chat callable wrapped in a ChatScorer."""
@@ -222,6 +225,26 @@ class DecisionScorer:
             return metrics.Behavior(None, "", TokenUsage(), error=f"LLM error {exc.status_code}: {exc.detail}")
         p = float(answers["rule"]["noul"])
         return metrics.Behavior(p >= self.threshold, f"P(pass) = {p:.2f}", usage)
+
+    async def correctness(self, question: str, reference: str, answer: str) -> metrics.Correctness:
+        """Right or wrong only: one probability can't tell incomplete from wrong."""
+        questions = {"right": {
+            "type": "noul",
+            "instructions": "Does the ANSWER fully answer the QUESTION, as the REFERENCE does?",
+            "criteria": {
+                "true_description": "The ANSWER gives the same answer as the REFERENCE. Extra details are fine.",
+                "false_description": (
+                    "The ANSWER contradicts the REFERENCE, misses a part the QUESTION asks for, "
+                    "or says it was not found although the REFERENCE has it."
+                ),
+            },
+        }}
+        try:
+            answers, usage = await self.decide(metrics.correctness_material(question, reference, answer), questions)
+        except HTTPException as exc:
+            return metrics.Correctness(None, "", TokenUsage(), error=f"LLM error {exc.status_code}: {exc.detail}")
+        p = float(answers["right"]["noul"])
+        return metrics.Correctness("right" if p >= self.threshold else "wrong", f"P(right) = {p:.2f}", usage)
 
 
 def _gemini_decide(js: JudgeSettings):

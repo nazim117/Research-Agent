@@ -334,6 +334,8 @@ async def _judge_row(row: dict, scorer, top_k: int | None = None) -> None:
             "score": None, "supported": 0, "total": 0, "claims": [],
             "error": "no answer to judge",
         }
+        if row.get("reference_answer"):
+            row["correctness"] = {"verdict": "wrong", "reason": "no answer", "error": None}
         row["usage_judge"] = asdict(TokenUsage())
         return
     # With source labels, as the model saw them (see metrics.labeled_excerpts).
@@ -353,6 +355,10 @@ async def _judge_row(row: dict, scorer, top_k: int | None = None) -> None:
         b = await scorer.behavior(metrics.question_in_context(row), behavior, context, answer)
         row["behavior"] = {"passed": b.passed, "reason": b.reason, "error": b.error}
         usage = metrics.add_usage(usage, b.usage)
+    if row.get("reference_answer"):
+        c = await scorer.correctness(metrics.question_in_context(row), row["reference_answer"], answer)
+        row["correctness"] = {"verdict": c.verdict, "reason": c.reason, "error": c.error}
+        usage = metrics.add_usage(usage, c.usage)
     row["usage_judge"] = asdict(usage)
 
 
@@ -379,7 +385,7 @@ async def rejudge(record: dict, scorer, judge=None) -> dict:
             f"run {record['run_id']} predates saved excerpts; re-run it with --judge to rejudge it"
         )
     for r in rows:
-        for key in ("faithfulness", "behavior", "usage_judge", "usage_claims"):
+        for key in ("faithfulness", "behavior", "correctness", "usage_judge", "usage_claims"):
             r.pop(key, None)
         if "answer" in r or "answer_error" in r:
             await _judge_row(r, scorer, record["config"].get("top_k"))
@@ -531,6 +537,10 @@ def _quality(rows: list[dict]) -> dict:
     out["faithfulness"] = metrics.mean(faith)
     out["behavior_pass_rate"] = rate([r["behavior"]["passed"] for r in rows
                                       if r.get("behavior") and r["behavior"]["passed"] is not None])
+    verdicts = [r["correctness"]["verdict"] for r in rows
+                if r.get("correctness") and r["correctness"]["verdict"] is not None]
+    for v in metrics.VERDICTS:
+        out[f"{v}_rate"] = rate([x == v for x in verdicts])
     answerable = [r for r in rows if "recall" in r]
     out["mrr"] = metrics.mean([r["reciprocal_rank"] for r in answerable])
     return out

@@ -1,0 +1,7 @@
+# chat_500.toml with twice as many chunks per search: as much text as
+# chat_large.toml, in smaller pieces.
+mode = "chat"
+chunk_size = 500
+chunk_overlap = 50
+top_k = 6
+agent_max_steps = 4

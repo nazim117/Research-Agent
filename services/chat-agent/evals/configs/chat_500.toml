@@ -1,0 +1,8 @@
+# /chat with the app's chunks from before 29 December 2026.  Compare it with
+# baseline.toml, which gets the same prompt but one LLM call:
+#   python -m evals run evals/configs/baseline.toml evals/configs/chat_500.toml --judge
+mode = "chat"
+chunk_size = 500
+chunk_overlap = 50
+top_k = 3
+agent_max_steps = 4

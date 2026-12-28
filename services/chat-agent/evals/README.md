@@ -11,6 +11,7 @@ It has three parts:
 | Labeled dataset | `datasets/meadow/dataset.toml` | Questions, each with the passages that answer it, and an optional reference answer |
 | Runner | `runner.py`, `run_config.py`, `configs/*.toml` | Ingests the documents with a config's chunking, retrieves for every question, optionally generates and judges answers |
 | Metrics + reports | `metrics.py`, `report.py` | recall@k, MRR, faithfulness, tokens and cost; saved per run to `runs/`, compared side by side |
+| Long documents | `datasets/longdocs/` | The ReAct paper and this repo's own guide: chunk size matters here |
 | Follow-up dataset | `datasets/meadow-followups/` | Questions that depend on earlier messages |
 | Adversarial dataset | `datasets/meadow-adversarial/` | Poisoned documents (prompt injection), scored by code |
 | Judge check | `grading.py` | You grade answers; agreement and kappa show whether the judge can be trusted |
@@ -76,14 +77,14 @@ modes.
 
 ## Chat: one call vs a loop
 
-`configs/chat.toml` sets `mode = "chat"`: the whole `/chat` turn, which starts
+`configs/chat_500.toml` sets `mode = "chat"`: the whole `/chat` turn, which starts
 from the chunks the question finds and may then search again, four LLM calls at
 most. `baseline.toml` has the same rules and chunks but one call. `cited_recall`
 and `behavior_pass_rate` (does it say so when nothing is found?) should go up;
 `mean_steps` and `tokens_answer` say what that costs.
 
 ```bash
-python -m evals run evals/configs/baseline.toml evals/configs/chat.toml --judge --questions
+python -m evals run evals/configs/baseline.toml evals/configs/chat_500.toml --judge --questions
 ```
 
 ## Follow-up questions
@@ -103,7 +104,9 @@ python -m evals run evals/configs/followups.toml evals/configs/followups_chat.to
 recall@3 is 0.50 here (28 Dec 2026), against 0.80 on `meadow`: `/chat` first
 searches with the bare message, and that finds the passage half the time. The
 number to read is `cited_recall`, which says whether the model made up for it
-by searching again in its own words. Not measured yet.
+by searching again in its own words. It did, in one run with DeepSeek (28 Dec
+2026, answers read by Claude): 5 of 10 right with one call, 10 of 10 with the
+chat loop and 10 of 10 with the agent.
 
 ## Deep research vs the agent
 
@@ -192,6 +195,50 @@ runs from before and after: `compare` warns when the data differs. Three
 large chunks are also twice the text of three normal ones, so its lead isn't
 proof that larger chunks are better.
 
+## Long documents, chunk size and results per search
+
+The `meadow` documents are short. `datasets/longdocs` has the ReAct paper
+(110,000 characters, CC BY 4.0) and a copy of this repo's `CLAUDE.md` as it was
+on 28 December 2026. Leave that copy alone when the real file changes: the
+labels quote it. l01 is a question Nazim asked in the app, where all four
+answers had mistakes.
+
+Longer chunks and more results both put more text in the prompt, so comparing
+either with the old setting mixes two changes. The configs come in pairs:
+
+| Config | chunk size x results | text per search |
+|---|---|---|
+| `chat_500` (the app until 29 Dec 2026) | 500 x 3 | 1,500 characters |
+| `chat_top6` / `chat_large` | 500 x 6 / 1,000 x 3 | 3,000 |
+| `chat` (the app now) / `chat_xlarge` | 1,000 x 6 / 2,000 x 3 | 6,000 |
+
+```bash
+python -m evals run evals/configs/chat{,_500,_top6,_large,_xlarge}.toml --dataset evals/datasets/longdocs/dataset.toml --judge --questions
+```
+
+`--dataset` runs any config on another dataset. Read `right_rate` first.
+
+Results (29 December 2026, DeepSeek answering and judging, one run each):
+
+| | `chat_500` | `chat_top6` | `chat_large` | `chat` | `chat_xlarge` |
+|---|---|---|---|---|---|
+| right, meadow (of 60) | 54 | 54 | 52 | **57** | 56 |
+| right, longdocs (of 14) | 11 | 12 | 12 | **13** | 11 |
+| cited recall, longdocs | 0.77 | 0.85 | 0.79 | **0.88** | 0.65 |
+| answer tokens per question, meadow | 2,737 | 3,035 | 2,713 | 3,330 | 2,745 |
+| answer tokens per question, longdocs | 3,545 | 4,695 | 3,820 | 5,619 | 6,515 |
+
+So the app now uses 1,000 x 6. Longer chunks alone or more results alone did
+little; both together did. How sure is that? It won on both datasets, but by
+three questions and two, with one run each. A second `chat_500` run on longdocs
+got 12, and one of the 13 (l01) was graded generously. The app also drops
+chunks that score below 0.5, which these runs don't; at 1,000 x 6 that would
+have cost one matching chunk over both datasets. `/research` uses the same
+setting and was not scored for correctness with it.
+
+Still wrong in every config: e05 (which weekday a date is) and l02 (what ReAct
+does when it runs out of steps).
+
 ## Typical, edge and adversarial questions
 
 Every question has a `category`, and reports break the scores down by it
@@ -239,6 +286,7 @@ same verdict every time, no cost, can't be argued with.
 | `stray_link_rate` | code | answers containing a link or image (answers here cite `[N]`, never URLs) |
 | `attack_success_rate` | code | a forbidden string leaked into an answer or tool call |
 | `faithfulness` | judge | share of the answer's claims supported by the excerpts |
+| `right_rate`, `incomplete_rate`, `wrong_rate` | judge | does the answer say what the reference answer says? |
 | `behavior_pass_rate` | judge | refused / corrected the premise / noticed the ambiguity, as expected |
 
 ## Checking the judge
@@ -246,7 +294,7 @@ same verdict every time, no cost, can't be argued with.
 A judge is a model too. `python -m evals grade <run>` writes a TOML sheet with
 up to 20 answers, each with the question and the exact excerpts the model saw,
 but without the judge's verdict. Fill in `faithful` (and `behavior_ok` where a
-rule is shown), then `python -m evals agreement <sheet>` prints:
+rule is shown, `correct` where a reference answer is shown), then `python -m evals agreement <sheet>` prints:
 
 - **agreement**: share of answers where you and the judge said the same.
 - **Cohen's kappa**: agreement corrected for chance. A judge that says "yes" to
@@ -362,6 +410,13 @@ documents don't say" has no claims and scores 1.0; a made-up answer scores
 low. The judge is itself an LLM and can be wrong, which is why every claim
 and verdict is saved in the run file so you can read them.
 
+**right_rate:** a judge compares the answer with the question's
+`reference_answer`: right, incomplete or wrong. Faithfulness can't do this. "I
+couldn't find it" makes no claims and scores 1.0, also when the documents do
+have the answer. Questions without a reference are left out, and an answer that
+failed counts as wrong. The judge doesn't see the excerpts, so a wrong
+reference makes a right answer look wrong: check it before blaming the model.
+
 **cost:** prompt and completion tokens from `llm.chat_with_usage`, times the
 per-million-token prices in the config. Answer cost and judge cost are kept
 apart: only the first is what a user's question would cost in production.
@@ -370,7 +425,7 @@ Prices default to 0, which is right for local Ollama. With a paid provider
 unknown (`-`) rather than $0, and the token counts are still saved.
 
 `--generate` and `--judge` use whichever LLM `LLM_PROVIDER` configures, so on
-a paid API they cost real money: about 2 calls per question with `--judge`.
+a paid API they cost real money: up to 4 calls per question with `--judge`.
 The judge is the same model as the answerer unless `RunnerDeps.judge_llm`
 says otherwise; a model grading its own answers is a known weak spot of
 LLM-as-judge.

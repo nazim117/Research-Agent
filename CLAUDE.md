@@ -63,13 +63,14 @@ python -m evals check                                   # validate the labeled d
 python -m evals run evals/configs/*.toml --questions    # retrieval-only runs, compared
 python -m evals run evals/configs/baseline.toml --judge # + answers and faithfulness
 python -m evals run evals/configs/baseline.toml evals/configs/agent.toml --judge  # agent vs plain RAG
-python -m evals run evals/configs/{baseline,chat}.toml --judge  # /chat with one call vs its loop
+python -m evals run evals/configs/{baseline,chat_500}.toml --judge  # /chat with one call vs its loop
 python -m evals run evals/configs/broad_{agent,agent_long,deep}.toml --judge --questions  # deep research vs agent
 python -m evals run evals/configs/broad_{agent,research,deep}.toml --judge --questions  # never / sometimes / always splits
 python -m evals compare evals/runs/A.json evals/runs/B.json
 python -m evals run evals/configs/adversarial.toml evals/configs/agent_adversarial.toml --judge  # prompt injection
 python -m evals run evals/configs/followups{,_chat,_agent}.toml --judge --questions  # questions that need earlier messages
 python -m evals grade evals/runs/A.json && python -m evals agreement evals/grades/A.toml  # judge vs human
+python -m evals run evals/configs/chat{,_500,_top6,_large,_xlarge}.toml --dataset evals/datasets/longdocs/dataset.toml --judge  # chunk size
 JUDGE_PROVIDER=ollama JUDGE_MODEL=qwen3:8b python -m evals rejudge evals/runs/A.json  # same answers, other judge
 python -m evals agreement evals/grades/A.toml --run evals/runs/A.json --run evals/runs/B_rejudged.json  # pick a judge
 python -m evals gate evals/runs/A.json   # gates/default.toml: exit 1 if a code-scored check fails
@@ -82,7 +83,8 @@ claims and the decision model checks each one. Cloud judges retry on 429/503.
 
 Questions carry a `category` (typical / edge / adversarial) and an
 `expected_behavior`; adversarial ones carry `forbidden` strings checked by
-code; follow-ups carry `history`. Code-computed metrics gate (`fail`); judge-scored ones `warn`, except
+code; follow-ups carry `history`. A `reference_answer` lets the judge score
+`right_rate`: faithfulness passes a wrong "not found", this doesn't. Code-computed metrics gate (`fail`); judge-scored ones `warn`, except
 faithfulness, which fails below 0.85 now that the judge is validated.
 
 Test tiers are pytest markers (`pytest.ini`): each `integration` test hits
@@ -137,6 +139,10 @@ gate (`SCHEMA_VERSION`) — bump it for incompatible SQL schema changes.
 Documents have no id of their own: a document is identified by its `source`
 label within a project. `document_state.py` records which sources a user has
 toggled off so RAG retrieval skips them without deleting chunks.
+`RAG_CHUNK_SIZE` / `RAG_CHUNK_OVERLAP` apply when a document is added: changing
+them leaves old chunks as they are. Ingesting a document again adds a second
+set next to the first (only transcripts replace), so delete it first; that also
+deletes its flashcards.
 
 ### Request flow for `POST /chat` (`chat_pipeline.py`)
 
