@@ -1,6 +1,6 @@
-# chat.toml with chunks four times as long: as much text as chat_large_top6.toml.
-# About as long as they can get: the embedding model reads 512 tokens and ignores
-# the rest.
+# As much text per search as chat.toml, in chunks twice as long.  Too long: the
+# embedding model reads 512 tokens and ignores the rest, which cut 55 of the 74
+# chunks of longdocs.
 mode = "chat"
 chunk_size = 2000
 chunk_overlap = 200

@@ -6,6 +6,7 @@ import tomllib
 
 from fastapi import HTTPException
 
+from config import settings
 from evals import gate, grading, judge, metrics, report, runner
 from evals.dataset import load_dataset
 from evals.run_config import EVALS_DIR, load_config
@@ -117,6 +118,13 @@ def test_long_documents_dataset_and_piece_size_configs_load():
     assert all(q.reference_answer for q in ds.questions)
     assert max(len(d.text) for d in ds.documents) > 100_000
     chars = {n: (c := load_config(EVALS_DIR / "configs" / f"{n}.toml")).chunk_size * c.top_k
-             for n in ("chat", "chat_top6", "chat_large", "chat_large_top6", "chat_xlarge")}
-    assert chars["chat_top6"] == chars["chat_large"] == 2 * chars["chat"]
-    assert chars["chat_large_top6"] == chars["chat_xlarge"] == 4 * chars["chat"]
+             for n in ("chat", "chat_500", "chat_top6", "chat_large", "chat_xlarge")}
+    assert chars["chat_top6"] == chars["chat_large"] == 2 * chars["chat_500"]
+    assert chars["chat"] == chars["chat_xlarge"] == 4 * chars["chat_500"]
+
+
+def test_chat_config_matches_the_apps_defaults():
+    app = {name: field.default for name, field in type(settings).model_fields.items()}
+    cfg = load_config(EVALS_DIR / "configs" / "chat.toml")
+    assert (cfg.chunk_size, cfg.chunk_overlap, cfg.top_k, cfg.agent_max_steps) == (
+        app["rag_chunk_size"], app["rag_chunk_overlap"], app["rag_top_k"], app["chat_max_steps"])

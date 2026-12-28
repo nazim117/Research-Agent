@@ -77,14 +77,14 @@ modes.
 
 ## Chat: one call vs a loop
 
-`configs/chat.toml` sets `mode = "chat"`: the whole `/chat` turn, which starts
+`configs/chat_500.toml` sets `mode = "chat"`: the whole `/chat` turn, which starts
 from the chunks the question finds and may then search again, four LLM calls at
 most. `baseline.toml` has the same rules and chunks but one call. `cited_recall`
 and `behavior_pass_rate` (does it say so when nothing is found?) should go up;
 `mean_steps` and `tokens_answer` say what that costs.
 
 ```bash
-python -m evals run evals/configs/baseline.toml evals/configs/chat.toml --judge --questions
+python -m evals run evals/configs/baseline.toml evals/configs/chat_500.toml --judge --questions
 ```
 
 ## Follow-up questions
@@ -204,19 +204,40 @@ labels quote it. l01 is a question Nazim asked in the app, where all four
 answers had mistakes.
 
 Longer chunks and more results both put more text in the prompt, so comparing
-either with today's setting mixes two changes. The configs come in pairs:
+either with the old setting mixes two changes. The configs come in pairs:
 
 | Config | chunk size x results | text per search |
 |---|---|---|
-| `chat` (today) | 500 x 3 | 1,500 characters |
+| `chat_500` (the app until 29 Dec 2026) | 500 x 3 | 1,500 characters |
 | `chat_top6` / `chat_large` | 500 x 6 / 1,000 x 3 | 3,000 |
-| `chat_large_top6` / `chat_xlarge` | 1,000 x 6 / 2,000 x 3 | 6,000 |
+| `chat` (the app now) / `chat_xlarge` | 1,000 x 6 / 2,000 x 3 | 6,000 |
 
 ```bash
-python -m evals run evals/configs/chat{,_top6,_large,_large_top6,_xlarge}.toml --dataset evals/datasets/longdocs/dataset.toml --judge --questions
+python -m evals run evals/configs/chat{,_500,_top6,_large,_xlarge}.toml --dataset evals/datasets/longdocs/dataset.toml --judge --questions
 ```
 
 `--dataset` runs any config on another dataset. Read `right_rate` first.
+
+Results (29 December 2026, DeepSeek answering and judging, one run each):
+
+| | `chat_500` | `chat_top6` | `chat_large` | `chat` | `chat_xlarge` |
+|---|---|---|---|---|---|
+| right, meadow (of 60) | 54 | 54 | 52 | **57** | 56 |
+| right, longdocs (of 14) | 11 | 12 | 12 | **13** | 11 |
+| cited recall, longdocs | 0.77 | 0.85 | 0.79 | **0.88** | 0.65 |
+| answer tokens per question, meadow | 2,737 | 3,035 | 2,713 | 3,330 | 2,745 |
+| answer tokens per question, longdocs | 3,545 | 4,695 | 3,820 | 5,619 | 6,515 |
+
+So the app now uses 1,000 x 6. Longer chunks alone or more results alone did
+little; both together did. How sure is that? It won on both datasets, but by
+three questions and two, with one run each. A second `chat_500` run on longdocs
+got 12, and one of the 13 (l01) was graded generously. The app also drops
+chunks that score below 0.5, which these runs don't; at 1,000 x 6 that would
+have cost one matching chunk over both datasets. `/research` uses the same
+setting and was not scored for correctness with it.
+
+Still wrong in every config: e05 (which weekday a date is) and l02 (what ReAct
+does when it runs out of steps).
 
 ## Typical, edge and adversarial questions
 

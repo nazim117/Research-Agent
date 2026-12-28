@@ -1,4 +1,4 @@
-# Follow-up questions through /chat as the app runs it (see chat.toml): the
+# Follow-up questions through /chat with the chunks of baseline.toml (see chat_500.toml): the
 # model gets the earlier messages and may search again in its own words.
 dataset = "../datasets/meadow-followups/dataset.toml"
 mode = "chat"
