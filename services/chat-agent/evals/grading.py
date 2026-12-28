@@ -106,7 +106,7 @@ def make_sheet(run: dict, run_path: str | Path, n: int = 20, seed: int = 0) -> s
             "[[items]]",
             f"id = {json.dumps(r['id'])}",
             f"category = {json.dumps(r.get('category', 'typical'))}",
-            f"question = {json.dumps(r['question'], ensure_ascii=False)}",
+            f"question = {json.dumps(metrics.question_in_context(r), ensure_ascii=False)}",
             "excerpts = [",
             *(f"{_toml_str(t)}," for t in metrics.labeled_excerpts(r, top_k)),
             "]",

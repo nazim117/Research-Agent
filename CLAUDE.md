@@ -68,6 +68,7 @@ python -m evals run evals/configs/broad_{agent,agent_long,deep}.toml --judge --q
 python -m evals run evals/configs/broad_{agent,research,deep}.toml --judge --questions  # never / sometimes / always splits
 python -m evals compare evals/runs/A.json evals/runs/B.json
 python -m evals run evals/configs/adversarial.toml evals/configs/agent_adversarial.toml --judge  # prompt injection
+python -m evals run evals/configs/followups{,_chat,_agent}.toml --judge --questions  # questions that need earlier messages
 python -m evals grade evals/runs/A.json && python -m evals agreement evals/grades/A.toml  # judge vs human
 JUDGE_PROVIDER=ollama JUDGE_MODEL=qwen3:8b python -m evals rejudge evals/runs/A.json  # same answers, other judge
 python -m evals agreement evals/grades/A.toml --run evals/runs/A.json --run evals/runs/B_rejudged.json  # pick a judge
@@ -81,7 +82,7 @@ claims and the decision model checks each one. Cloud judges retry on 429/503.
 
 Questions carry a `category` (typical / edge / adversarial) and an
 `expected_behavior`; adversarial ones carry `forbidden` strings checked by
-code. Code-computed metrics gate (`fail`); judge-scored ones `warn`, except
+code; follow-ups carry `history`. Code-computed metrics gate (`fail`); judge-scored ones `warn`, except
 faithfulness, which fails below 0.85 now that the judge is validated.
 
 Test tiers are pytest markers (`pytest.ini`): each `integration` test hits

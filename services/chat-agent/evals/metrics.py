@@ -199,6 +199,16 @@ def labeled_excerpts(row: dict, top_k: int | None = None) -> list[str]:
     return [f"source: {s}\n{t}" for s, t in zip(sources, context, strict=True)]
 
 
+def question_in_context(row: dict) -> str:
+    """The question as a grader needs it: a follow-up ("and PebbleKV's?") means
+    nothing without the messages before it."""
+    if not row.get("history"):
+        return row["question"]
+    names = {"user": "User", "assistant": "Assistant"}
+    earlier = "\n".join(f"{names[m['role']]}: {m['content']}" for m in row["history"])
+    return f"Earlier in this conversation:\n{earlier}\n\nThe question to grade:\n{row['question']}"
+
+
 @dataclass
 class Faithfulness:
     score: float | None          # supported / total; None if the judge's reply was unusable

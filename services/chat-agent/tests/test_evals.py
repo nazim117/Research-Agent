@@ -6,6 +6,7 @@ import json
 import math
 import re
 import zlib
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -457,6 +458,59 @@ async def test_run_eval_chat_mode(fake_embed):
     assert "PROJECT KNOWLEDGE" in prompts[0][1]["content"], "it starts from what the question finds"
     assert q1["answer"] == "In the notes [1]." and q1["cited_recall"] == 1.0
     assert [s["tool"] for s in q1["agent_steps"]] == ["search_documents", None]
+
+
+# ─── follow-up questions ──────────────────────────────────────────────────────
+
+HISTORY = [{"role": "user", "content": "Tell me about cats."},
+           {"role": "assistant", "content": "They are pets [1]."}]
+
+
+def _followup() -> Dataset:
+    first = replace(TINY.questions[0], history=HISTORY)
+    return replace(TINY, questions=[first])
+
+
+@pytest.mark.parametrize("mode", ["rag", "chat", "agent"])
+async def test_the_model_gets_the_earlier_messages(fake_embed, mode):
+    prompts = []
+
+    async def llm(messages):
+        prompts.append(list(messages))   # the loop adds to its list
+        return LLMResult('{"answer": "In the notes [1]."}', TokenUsage(1, 1, 2))
+
+    cfg = RunConfig(name="t", mode=mode, generate=True, chunk_size=60, chunk_overlap=10, top_k=1, recall_ks=[1])
+    rec = await run_eval(cfg, RunnerDeps(vstore=FakeVectorStore(), llm=llm), dataset=_followup())
+    sent = "\n".join(m["content"] for m in prompts[0])
+    assert "Tell me about cats." in sent and "They are pets [1]." in sent
+    assert prompts[0][-1]["content"] == TINY.questions[0].question
+    assert rec["questions"][0]["history"] == HISTORY
+
+
+async def test_deep_mode_refuses_follow_ups(fake_embed):
+    cfg = RunConfig(name="t", mode="deep", generate=True)
+    with pytest.raises(ValueError, match="takes no conversation"):
+        await run_eval(cfg, RunnerDeps(vstore=FakeVectorStore(), llm=None), dataset=_followup())
+
+
+def test_graders_see_the_earlier_messages():
+    row = {"question": "And dogs?", "history": HISTORY}
+    text = metrics.question_in_context(row)
+    assert "User: Tell me about cats." in text and text.endswith("And dogs?")
+    assert metrics.question_in_context({"question": "And dogs?"}) == "And dogs?", "runs saved before history"
+
+
+def test_validate_rejects_history_that_ends_with_the_user():
+    ds = _ds("brown fox")
+    ds.questions[0].history = HISTORY[:1]
+    with pytest.raises(DatasetError, match="history must alternate"):
+        validate(ds)
+
+
+def test_shipped_followup_configs_load():
+    for name in ("followups", "followups_chat", "followups_agent"):
+        ds = load_dataset(load_config(EVALS_DIR / "configs" / f"{name}.toml").dataset)
+        assert ds.questions and all(q.history for q in ds.questions)
 
 
 # ─── deep mode ────────────────────────────────────────────────────────────────

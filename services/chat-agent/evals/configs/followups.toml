@@ -1,0 +1,7 @@
+# Follow-up questions with one LLM call: the control for followups_chat.toml.
+# Without --generate it only measures how often the bare message ("and what
+# does it cost?") finds the right passage.
+dataset = "../datasets/meadow-followups/dataset.toml"
+chunk_size = 500
+chunk_overlap = 50
+top_k = 3
