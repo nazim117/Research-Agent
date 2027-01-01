@@ -84,13 +84,6 @@ async def test_ollama_decision_request_matches_the_api():
     assert answers["c0"]["noul"] == 0.9 and usage == TokenUsage(42, 0, 42)
 
 
-async def test_text_the_model_would_cut_off_is_an_error_not_a_verdict():
-    post = AsyncMock()
-    with patch("evals.judge._post", post), pytest.raises(HTTPException, match="too long for judge nimble"):
-        await judge_mod._ollama_decide(_ollama_js(max_input_tokens=512))("x" * 4000, {"c0": _YES_NO})
-    post.assert_not_called()
-
-
 async def test_ollama_decision_answers_must_cover_every_question():
     with patch("evals.judge._post", AsyncMock(return_value={"answers": {}})), \
             pytest.raises(HTTPException, match="no answer for"):

@@ -367,16 +367,19 @@ No key, no cost:
 
 ```bash
 JUDGE_PROVIDER=ollama_decision JUDGE_MODEL=nimble:9b-q4_K_M python -m evals rejudge evals/runs/A.json
-JUDGE_PROVIDER=ollama_decision JUDGE_MODEL=laya JUDGE_MAX_INPUT_TOKENS=512 python -m evals rejudge evals/runs/A.json
+JUDGE_PROVIDER=ollama_decision JUDGE_MODEL=laya python -m evals rejudge evals/runs/A.json
 ```
 
 `rejudge` reuses the claims the first judge listed, so with a decision model
 it makes no chat LLM calls, and both judges check the same claims.
 
-Set `JUDGE_MAX_INPUT_TOKENS` for a model with a small input (Laya reads 512
-tokens per question and silently drops the rest). A longer question then counts
-as a judge error instead of a verdict on part of the text. The length is an
-estimate, 4 characters per token.
+A question longer than the model's context becomes a judge error, because
+Ollama refuses it. Laya comes with 512 tokens, too few for most faithfulness
+checks. `num_ctx` in the request doesn't change that; a copy of the model does:
+
+```bash
+printf 'FROM laya\nPARAMETER num_ctx 8192\n' > /tmp/Modelfile && ollama create laya-8k -f /tmp/Modelfile
+```
 
 The judge runs at temperature 0, so the same answer gets the same verdict.
 Run files record `judge` next to `llm`, and `compare` shows both.

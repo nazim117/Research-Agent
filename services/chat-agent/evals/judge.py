@@ -45,7 +45,6 @@ from llm import LLMResult, TokenUsage
 PROVIDERS = ("ollama", "openai_compatible", "gemini_decision", "ollama_decision")
 DECISION_PROVIDERS = ("gemini_decision", "ollama_decision")
 LOCAL_PROVIDERS = ("ollama", "ollama_decision")      # free, so a price of 0 is known
-_CHARS_PER_TOKEN = 4          # English prose; only for the max_input_tokens check
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
 
@@ -78,11 +77,6 @@ class JudgeSettings(BaseSettings):
     # calibrated probabilities, so this is a real knob: raise it to make the
     # judge stricter.
     threshold: float = 0.5
-    # ollama_decision only: the most tokens the model reads per question, 0 =
-    # no check.  Small ones (laya: 512) silently drop what doesn't fit, which
-    # can be the very sentence that is wrong, so a longer question becomes a
-    # judge error instead of a verdict on half the text.
-    max_input_tokens: int = 0
 
     model_config = SettingsConfigDict(
         env_prefix="JUDGE_",
@@ -297,11 +291,6 @@ def _ollama_decide(js: JudgeSettings):
                                     "false": q["criteria"]["false_description"]}}
             for key, q in questions.items()
         }
-        if js.max_input_tokens:
-            longest = max(len(input_text) + len(json.dumps(q)) for q in asked.values())
-            if longest / _CHARS_PER_TOKEN > js.max_input_tokens:
-                raise HTTPException(413, f"too long for judge {js.model}: about "
-                                         f"{longest / _CHARS_PER_TOKEN:.0f} tokens, it reads {js.max_input_tokens}")
         body = await _post(f"{base}/v1/systemone", {"model": js.model, "state": input_text, "questions": asked},
                            {}, js.timeout_s, f"judge ollama:{js.model}", js.max_retries)
         answers = body.get("answers") or {}
