@@ -339,7 +339,7 @@ its own judge. `JUDGE_SOURCE_*` takes the same settings as `JUDGE_*`:
 
 ```
 JUDGE_SOURCE_PROVIDER=ollama_decision
-JUDGE_SOURCE_MODEL=nimble
+JUDGE_SOURCE_MODEL=nimble:9b-q4_K_M
 ```
 
 The behavior and right-or-wrong checks stay with the `JUDGE_*` judge, or the
@@ -386,7 +386,7 @@ your own computer, through Ollama's `/v1/systemone` (Ollama 0.35 or later).
 No key, no cost:
 
 ```bash
-JUDGE_PROVIDER=ollama_decision JUDGE_MODEL=nimble python -m evals rejudge evals/runs/A.json
+JUDGE_PROVIDER=ollama_decision JUDGE_MODEL=nimble:9b-q4_K_M python -m evals rejudge evals/runs/A.json
 JUDGE_PROVIDER=ollama_decision JUDGE_MODEL=laya python -m evals rejudge evals/runs/A.json
 ```
 
@@ -407,6 +407,7 @@ Tried on 2027-01-01 with `nimble:latest` (9B, Q8) and `laya:latest` (421M):
 |---|---|---|---|---|---|---|
 | DeepSeek | 36 | 4 of 4 | 4 of 36 | 148 | 21 of 22 | 1 of 128 |
 | nimble | 39 | 3 of 4 | 0 of 36 | 142 | 15 of 22 | 1 of 128 |
+| nimble:9b-q4_K_M | 39 | 3 of 4 | 0 of 36 | 141 | 13 of 22 | 0 of 128 |
 | laya (8,192 tokens for sources) | 14 | 2 of 4 | 24 of 36 | 128 | 11 of 22 | 11 of 128 |
 | passing every answer | 36 | 0 of 4 | 0 of 36 | 128 | 0 of 22 | 0 of 128 |
 
@@ -415,6 +416,21 @@ be sure. Keep DeepSeek for right or wrong: nimble passed 7 of the 22 answers
 that weren't right. Laya isn't usable as a judge here. The 150 labels were made
 by Claude, not by a person. Both models were given claims DeepSeek had already
 listed; a new run still needs a chat LLM for that step.
+
+For sources, use `nimble:9b-q4_K_M` (5.6 GB). It gave the same verdict as the
+9.5 GB default on 602 of 607 claims and caught 58 of 60 claims with a number
+changed on purpose (the default: 59). On an 8 GB card, one answer's source
+check took 1.2 s (median), against 3.4 s.
+
+Known limits:
+
+- The source judge sees the excerpts, not earlier messages, so a claim about
+  the conversation ("the previous answer said…") counts as unsupported.
+- Conclusions drawn from the excerpts are often flagged too.
+- An answer with very many claims (e18) doesn't fit in the 8,194 tokens and
+  becomes a judge error.
+- Splitting the answer into sentences instead of listing claims caught only 1
+  of the 4 bad answers. Listing them with DeepSeek takes about 1 s.
 
 The judge runs at temperature 0, so the same answer gets the same verdict.
 Run files record `judge` next to `llm`, and `compare` shows both.
