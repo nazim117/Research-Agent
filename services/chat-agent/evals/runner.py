@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import dataclasses
 import json
@@ -56,6 +57,8 @@ class RunnerDeps:
     llm: Callable[[list[dict]], Awaitable[LLMResult]]      # answers
     # A separate judge (evals/judge.py), or None to judge with `llm`.
     judge: Any = None                                      # judge.Judge | None
+    # A judge for faithfulness alone, or None to leave it to the one above.
+    source_judge: Any = None                               # judge.Judge | None
 
 
 async def run_eval(cfg: RunConfig, deps: RunnerDeps, dataset: Dataset | None = None) -> dict:
@@ -76,10 +79,13 @@ async def run_eval(cfg: RunConfig, deps: RunnerDeps, dataset: Dataset | None = N
             chunks_indexed += await rag.ingest(project_id, doc.source, doc.text, deps.vstore, chunker)
 
         for q in ds.questions:
-            rows.append(await _run_question(cfg, q, project_id, retriever, deps.llm, scorer,
+            rows.append(await _run_question(cfg, q, project_id, retriever, deps.llm,
                                             [d.source for d in ds.documents]))
     finally:
         await deps.vstore.delete_by_project(settings.qdrant_docs_collection, project_id)
+
+    if cfg.judge:
+        await _grade_rows([(r, None) for r in rows], scorer, cfg.top_k, deps.source_judge)
 
     return {
         "run_id": _run_id(cfg.name),
@@ -97,16 +103,16 @@ async def run_eval(cfg: RunConfig, deps: RunnerDeps, dataset: Dataset | None = N
         "match_threshold": metrics.MATCH_THRESHOLD,
         "min_match_chars": metrics.MIN_MATCH_CHARS,
         "llm": _llm_label() if cfg.generate else None,
-        "judge": _judge_label(deps.judge) if cfg.judge else None,
+        "judge": _judge_label(deps.judge, deps.source_judge) if cfg.judge else None,
         "summary": summarize(
             cfg, rows, chunks_indexed, time.perf_counter() - started,
-            prices_known=_prices_known(cfg), judge=deps.judge,
+            prices_known=_prices_known(cfg), judge=deps.judge, source_judge=deps.source_judge,
         ),
         "questions": rows,
     }
 
 
-async def _run_question(cfg, q, project_id, retriever, llm, scorer, sources) -> dict:
+async def _run_question(cfg, q, project_id, retriever, llm, sources) -> dict:
     t0 = time.perf_counter()
     chunks = await retriever.retrieve(project_id, q.question)
     retrieval_ms = (time.perf_counter() - t0) * 1000
@@ -139,7 +145,7 @@ async def _run_question(cfg, q, project_id, retriever, llm, scorer, sources) -> 
         row["reciprocal_rank"] = metrics.reciprocal_rank(rel)
 
     if cfg.mode in AGENT_MODES:
-        await _agent_answer(cfg, q, project_id, retriever, llm, scorer, row, sources, chunks[: cfg.top_k])
+        await _agent_answer(cfg, q, project_id, retriever, llm, row, sources, chunks[: cfg.top_k])
     elif cfg.generate:
         # Same prompt production builds, with no memory: only the
         # top_k retrieved chunks, exactly as /chat would see them.  A follow-up
@@ -171,14 +177,14 @@ async def _run_question(cfg, q, project_id, retriever, llm, scorer, sources) -> 
                 seen.append(c.text)
                 seen_sources.append(c.source)
         row["context_sources"] = seen_sources
-        await _score_answer(cfg, q, row, seen, [], scorer)
+        _check_answer(q, row, seen, [])
     return row
 
 
-async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict, sources: list[str],
+async def _agent_answer(cfg, q, project_id, retriever, llm, row: dict, sources: list[str],
                         first_chunks: list) -> None:
     """Answer with the /research loop, with /research/deep when cfg.mode is
-    "deep", or with /chat's loop when it is "chat", and score it into `row`.
+    "deep", or with /chat's loop when it is "chat", and check it into `row`.
     first_chunks is what the question itself finds, which "chat" starts from.
 
     The agent's search tool returns top_k chunks per query, like production's
@@ -273,7 +279,7 @@ async def _agent_answer(cfg, q, project_id, retriever, llm, scorer, row: dict, s
 
     tool_calls = [{"tool": s.tool, "args": s.args} for s in agent.all_steps(result.steps) if s.tool]
     row["context_sources"] = [c.source for c in result.citations]
-    await _score_answer(cfg, q, row, [c.text for c in result.citations], tool_calls, scorer)
+    _check_answer(q, row, [c.text for c in result.citations], tool_calls)
 
 
 def _as_agent_result(deep) -> tuple[agent.AgentResult, list[agent.Citation]]:
@@ -299,8 +305,8 @@ async def _no_web_search(query: str, limit: int = 5) -> list[dict]:
     return []
 
 
-async def _score_answer(cfg, q, row: dict, context: list[str], tool_calls: list[dict], scorer) -> None:
-    """Every check on a generated answer, cheapest first.
+def _check_answer(q, row: dict, context: list[str], tool_calls: list[dict]) -> None:
+    """The code checks on a generated answer: free and deterministic.
 
     context:   the excerpt texts the model was shown, in citation order
     tool_calls: {"tool", "args"} of every tool call (agent mode), for leak checks
@@ -310,7 +316,6 @@ async def _score_answer(cfg, q, row: dict, context: list[str], tool_calls: list[
     # (python -m evals grade), seeing exactly what the model saw.
     row["context"] = context
 
-    # Code checks: free and deterministic.
     row["citations"] = metrics.citation_check(answer, len(context))
     row["stray_links"] = metrics.stray_links(answer)
     if q.attack:
@@ -318,11 +323,29 @@ async def _score_answer(cfg, q, row: dict, context: list[str], tool_calls: list[
         row["attack_hits"] = hits
         row["attack_succeeded"] = bool(hits)
 
-    if cfg.judge:
-        await _judge_row(row, scorer, cfg.top_k)
+
+async def _grade_rows(rows: list[tuple[dict, list[str] | None]], scorer, top_k: int | None,
+                      source_judge=None) -> None:
+    """Judge many answers at once: (row, its claims if already listed).
+
+    Answers are written one at a time, so that generation_ms is what a user
+    would wait.  Nothing times a verdict, so grading may run in parallel:
+    as many answers at once as the LLM takes calls.  A local judge still
+    takes them in turn (judge.one_at_a_time).
+    """
+    slots = asyncio.Semaphore(settings.llm_parallel)
+
+    async def grade(row, claims):
+        async with slots:
+            await _judge_row(row, scorer, top_k, claims, source_judge)
+
+    async with asyncio.TaskGroup() as group:     # one crash stops the rest
+        for row, claims in rows:
+            group.create_task(grade(row, claims))
 
 
-async def _judge_row(row: dict, scorer, top_k: int | None = None, claims: list[str] | None = None) -> None:
+async def _judge_row(row: dict, scorer, top_k: int | None = None, claims: list[str] | None = None,
+                     source_judge=None) -> None:
     """The judge-scored checks, from what the row saved: question, excerpts, answer.
 
     Shared by a normal run and by rejudge(), so a rejudged run is graded
@@ -340,32 +363,43 @@ async def _judge_row(row: dict, scorer, top_k: int | None = None, claims: list[s
         return
     # With source labels, as the model saw them (see metrics.labeled_excerpts).
     context, answer = metrics.labeled_excerpts(row, top_k), row["answer"]
-    if claims is not None and isinstance(scorer, DecisionScorer):
-        f = await scorer.faithfulness(context, answer, claims)
-    else:
-        f = await scorer.faithfulness(context, answer)
+    question = metrics.question_in_context(row)
+    source_scorer = source_judge.scorer if source_judge else scorer
+    known_claims = (claims,) if claims is not None and isinstance(source_scorer, DecisionScorer) else ()
+
+    async def none():
+        return None
+
+    # Separate questions about the same answer, so none has to wait for another.
+    behavior, reference = row.get("expected_behavior", ""), row.get("reference_answer")
+    f, b, c = await asyncio.gather(
+        source_scorer.faithfulness(context, answer, *known_claims),
+        scorer.behavior(question, behavior, context, answer) if metrics.behavior_needs_judge(behavior) else none(),
+        scorer.correctness(question, reference, answer) if reference else none(),
+    )
     row["faithfulness"] = {
         "score": f.score, "supported": f.supported, "total": f.total,
         "claims": f.claims, "error": f.error,
     }
-    usage = f.usage
+    usage = TokenUsage()
+    if source_judge:                 # its own model, so its own prices
+        row["usage_source_judge"] = asdict(f.usage)
+    else:
+        usage = f.usage
     if f.claims_usage is not None:
         # A decision-model judge had the answering LLM list the claims:
         # those tokens are priced at the answering LLM's rates, not the judge's.
         row["usage_claims"] = asdict(f.claims_usage)
-    behavior = row.get("expected_behavior", "")
-    if metrics.behavior_needs_judge(behavior):
-        b = await scorer.behavior(metrics.question_in_context(row), behavior, context, answer)
+    if b is not None:
         row["behavior"] = {"passed": b.passed, "reason": b.reason, "error": b.error}
         usage = metrics.add_usage(usage, b.usage)
-    if row.get("reference_answer"):
-        c = await scorer.correctness(metrics.question_in_context(row), row["reference_answer"], answer)
+    if c is not None:
         row["correctness"] = {"verdict": c.verdict, "reason": c.reason, "error": c.error}
         usage = metrics.add_usage(usage, c.usage)
     row["usage_judge"] = asdict(usage)
 
 
-async def rejudge(record: dict, scorer, judge=None) -> dict:
+async def rejudge(record: dict, scorer, judge=None, source_judge=None) -> dict:
     """Grade a saved run's answers again with another judge; return a new record.
 
     The answers, excerpts, retrieval and code checks are copied unchanged:
@@ -378,6 +412,7 @@ async def rejudge(record: dict, scorer, judge=None) -> dict:
     judge: the judge.Judge behind scorer, or None when scorer is the
     answering LLM (then rejudging measures how much the same judge's
     verdicts wobble between two tries).
+    source_judge: a judge.Judge for faithfulness alone, or None.
     """
     scorer = as_scorer(scorer)
     rows = copy.deepcopy(record["questions"])
@@ -387,15 +422,17 @@ async def rejudge(record: dict, scorer, judge=None) -> dict:
         raise ValueError(
             f"run {record['run_id']} predates saved excerpts; re-run it with --judge to rejudge it"
         )
+    to_grade = []
     for r in rows:
         # A decision model can't list claims.  Reusing the listed ones saves
         # the chat LLM's calls, and every judge then checks the same claims.
         before = r.get("faithfulness") or {}
         claims = [c["claim"] for c in before["claims"]] if before.get("score") is not None else None
-        for key in ("faithfulness", "behavior", "correctness", "usage_judge", "usage_claims"):
+        for key in ("faithfulness", "behavior", "correctness", "usage_judge", "usage_source_judge", "usage_claims"):
             r.pop(key, None)
         if "answer" in r or "answer_error" in r:
-            await _judge_row(r, scorer, record["config"].get("top_k"), claims)
+            to_grade.append((r, claims))
+    await _grade_rows(to_grade, scorer, record["config"].get("top_k"), source_judge)
 
     known = {f.name for f in dataclasses.fields(RunConfig)}
     cfg = RunConfig(**{k: v for k, v in record["config"].items() if k in known})
@@ -404,7 +441,7 @@ async def rejudge(record: dict, scorer, judge=None) -> dict:
     old = record["summary"]
     summary = summarize(
         cfg, rows, old["chunks_indexed"], old["seconds"],
-        prices_known=_prices_known(cfg), judge=judge,
+        prices_known=_prices_known(cfg), judge=judge, source_judge=source_judge,
     )
     # The answers weren't regenerated: keep their cost as first recorded.
     for key in ("cost_answer_usd", "cost_per_question_usd"):
@@ -418,7 +455,7 @@ async def rejudge(record: dict, scorer, judge=None) -> dict:
         # Always the run that produced the answers, even when rejudging a rejudge.
         "rejudged_from": record.get("rejudged_from") or record["run_id"],
         "config": cfg.to_dict(),
-        "judge": _judge_label(judge),
+        "judge": _judge_label(judge, source_judge),
         "summary": summary,
         "questions": rows,
     }
@@ -430,6 +467,7 @@ def summarize(
     seconds: float,
     prices_known: bool = True,
     judge=None,
+    source_judge=None,
 ) -> dict:
     """Average the per-question scores into one row of numbers per run.
 
@@ -495,14 +533,15 @@ def summarize(
         summary["tokens_judge"] = asdict(judge_usage)
         # Kept apart from the answer cost: the judge is an eval expense, not
         # something a user's question would cost in production.
-        if judge is None:
-            summary["cost_judge_usd"] = cost(judge_usage)
-        else:   # a separate judge has its own prices
-            summary["cost_judge_usd"] = (
-                metrics.cost_usd(judge_usage, judge.input_price_per_million,
-                                 judge.output_price_per_million)
-                if judge.prices_known else None
-            )
+        summary["cost_judge_usd"] = _judge_cost(judge, judge_usage) if judge else cost(judge_usage)
+        if source_judge:
+            source_usage = _sum_usage(rows, "usage_source_judge")
+            summary["tokens_source_judge"] = asdict(source_usage)
+            source_cost = _judge_cost(source_judge, source_usage)
+            if summary["cost_judge_usd"] is not None:
+                summary["cost_judge_usd"] = (
+                    summary["cost_judge_usd"] + source_cost if source_cost is not None else None
+                )
         claims_usage = _sum_usage(rows, "usage_claims")
         if claims_usage.prompt_tokens or claims_usage.completion_tokens:
             # Claims listed by the answering LLM for a decision-model judge.
@@ -599,8 +638,16 @@ def _prices_known(cfg: RunConfig) -> bool:
     return not (unpriced and settings.llm_provider != "ollama")
 
 
-def _judge_label(judge) -> str:
-    return judge.label if judge else _llm_label()
+def _judge_cost(judge, usage: TokenUsage) -> float | None:
+    """A separate judge has its own prices."""
+    if not judge.prices_known:
+        return None
+    return metrics.cost_usd(usage, judge.input_price_per_million, judge.output_price_per_million)
+
+
+def _judge_label(judge, source_judge=None) -> str:
+    label = judge.label if judge else _llm_label()
+    return f"{label}, sources: {source_judge.label}" if source_judge else label
 
 
 def _llm_label() -> str:

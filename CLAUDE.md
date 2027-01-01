@@ -80,7 +80,9 @@ The judge is the answering LLM unless `JUDGE_*` env vars name another
 (`evals/judge.py`; the app never reads them). `JUDGE_PROVIDER=gemini_decision`
 uses a decision model (probabilities, not text): the answering LLM lists the
 claims and the decision model checks each one; `ollama_decision` is the same
-with a local model (`/v1/systemone`), and `rejudge` reuses the listed claims. Cloud judges retry on 429/503.
+with a local model (`/v1/systemone`), and `rejudge` reuses the listed claims.
+`JUDGE_SOURCE_*` gives faithfulness its own judge. Answers are written one at a
+time (timing) and graded in parallel (`_grade_rows`). Cloud judges retry on 429/503.
 
 Questions carry a `category` (typical / edge / adversarial) and an
 `expected_behavior`; adversarial ones carry `forbidden` strings checked by

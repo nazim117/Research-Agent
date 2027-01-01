@@ -330,6 +330,26 @@ per-day quota is not retried, since waiting seconds can't fix it. After
 `run` and `rejudge`, every kind of judge error is printed once with how many
 answers it hit, so a wrong model name or a spent quota is obvious.
 
+#### Two judges: one for sources, one for the rest
+
+Faithfulness compares claims with excerpts; right or wrong compares the
+answer with the reference. The best model for one isn't the best for the
+other (see the table under "Local decision models"), so faithfulness can have
+its own judge. `JUDGE_SOURCE_*` takes the same settings as `JUDGE_*`:
+
+```
+JUDGE_SOURCE_PROVIDER=ollama_decision
+JUDGE_SOURCE_MODEL=nimble
+```
+
+The behavior and right-or-wrong checks stay with the `JUDGE_*` judge, or the
+answering LLM when that is unset. Without `JUDGE_SOURCE_*`, one judge does
+everything. The report names both, and `cost_judge_usd` adds them up.
+
+Answers are written one at a time, so the times in the report are what a user
+would wait, and then graded in parallel: `DEEP_RESEARCH_PARALLEL` answers at
+once (1 when the answering LLM is Ollama). A local judge takes them in turn.
+
 #### Decision models (Gemini Decision)
 
 `JUDGE_PROVIDER=gemini_decision` with `JUDGE_MODEL=gemini-decision-2` uses

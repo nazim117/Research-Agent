@@ -50,8 +50,8 @@ async def _run(args) -> int:
 
     vstore = VectorStore(url=settings.qdrant_url)
     await vstore.ensure_collection(settings.qdrant_docs_collection, dim=768)
-    judge = _load_judge() if any(c.judge for c in configs) else None
-    deps = RunnerDeps(vstore=vstore, llm=chat_with_usage, judge=judge)
+    judge, source_judge = _load_judges() if any(c.judge for c in configs) else (None, None)
+    deps = RunnerDeps(vstore=vstore, llm=chat_with_usage, judge=judge, source_judge=source_judge)
 
     records = []
     for cfg in configs:
@@ -68,8 +68,9 @@ async def _run(args) -> int:
     return 0
 
 
-def _load_judge():
-    from evals.judge import load_judge
+def _load_judges():
+    """(the JUDGE_* judge, the JUDGE_SOURCE_* one); each None if unset."""
+    from evals.judge import load_judge, load_source_judge
     from evals.runner import _llm_label
     from llm import chat_with_usage
 
@@ -78,7 +79,10 @@ def _load_judge():
     judge = load_judge(claims_llm=chat_with_usage)
     print(f"judge: {judge.label if judge else _llm_label() + ' (the answering LLM; set JUDGE_* for another)'}",
           file=sys.stderr)
-    return judge
+    source_judge = load_source_judge(claims_llm=chat_with_usage)
+    if source_judge:
+        print(f"judge of faithfulness: {source_judge.label}", file=sys.stderr)
+    return judge, source_judge
 
 
 async def _rejudge(args) -> int:
@@ -87,8 +91,8 @@ async def _rejudge(args) -> int:
     from llm import chat_with_usage
 
     old = load_run(args.run)
-    judge = _load_judge()
-    new = await rejudge(old, judge.scorer if judge else chat_with_usage, judge)
+    judge, source_judge = _load_judges()
+    new = await rejudge(old, judge.scorer if judge else chat_with_usage, judge, source_judge)
     path = save_run(new, args.runs_dir)
     print(f"saved {path}", file=sys.stderr)
     _report_judge_errors(new)

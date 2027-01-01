@@ -12,6 +12,7 @@ _METRIC_ROWS = [
     "agent_recall", "cited_recall", "mean_steps", "mean_searches", "mean_researchers", "stop_reasons",
     "right_rate", "incomplete_rate", "wrong_rate", "faithfulness", "behavior_pass_rate", "judge_errors",
     "attack_success_rate", "invalid_citation_rate", "stray_link_rate", "answer_errors", "tokens_answer", "tokens_judge",
+    "tokens_source_judge",
     "cost_answer_usd", "cost_per_question_usd", "cost_judge_usd",
     "chunks_indexed", "mean_retrieval_ms", "mean_generation_ms", "seconds",
 ]

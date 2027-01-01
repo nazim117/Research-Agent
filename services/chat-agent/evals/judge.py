@@ -19,10 +19,14 @@
 #   default judge: they write JSON verdicts.  They run at temperature 0, so
 #   the same answer gets the same verdict.
 # - Decision models (gemini_decision, e.g. gemini-decision-2, and the local
-#   ones Ollama serves: ollama_decision, e.g. nimble) don't write text at all.  They take material plus yes/no questions and return the
+#   ones Ollama serves: ollama_decision, e.g. nimble) don't write text at
+#   all.  They take material plus yes/no questions and return the
 #   probability of "yes".  They can't split an answer into claims, so a
 #   chat model lists the claims (the answering LLM: listing is not judging)
 #   and the decision model checks each one against the excerpts.
+#
+# JUDGE_SOURCE_* (same names) gives faithfulness a judge of its own; the
+# other checks stay with the JUDGE_* judge, or the answering LLM.
 
 from __future__ import annotations
 
@@ -45,6 +49,7 @@ from llm import LLMResult, TokenUsage
 PROVIDERS = ("ollama", "openai_compatible", "gemini_decision", "ollama_decision")
 DECISION_PROVIDERS = ("gemini_decision", "ollama_decision")
 LOCAL_PROVIDERS = ("ollama", "ollama_decision")      # free, so a price of 0 is known
+SOURCE_PREFIX = "JUDGE_SOURCE_"
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
 
@@ -105,8 +110,26 @@ class ChatScorer:
 
 
 def as_scorer(judge_or_llm: Any) -> Any:
-    """A scorer as is; a bare chat callable wrapped in a ChatScorer."""
-    return judge_or_llm if hasattr(judge_or_llm, "faithfulness") else ChatScorer(judge_or_llm)
+    """A scorer as is; a bare chat callable (the answering LLM) wrapped in a ChatScorer."""
+    if hasattr(judge_or_llm, "faithfulness"):
+        return judge_or_llm
+    return ChatScorer(one_at_a_time(judge_or_llm) if settings.llm_provider == "ollama" else judge_or_llm)
+
+
+def one_at_a_time(fn):
+    """`fn`, but a second call waits until the first is done.
+
+    The runner grades answers in parallel.  A model on your own GPU gains
+    nothing from that, and the time a request waits in Ollama's queue would
+    count toward its timeout.
+    """
+    lock = asyncio.Lock()
+
+    async def call(*args):
+        async with lock:
+            return await fn(*args)
+
+    return call
 
 
 @dataclass
@@ -119,35 +142,52 @@ class Judge:
     llm: Callable[[list[dict]], Awaitable[LLMResult]] | None = None   # chat judges only
 
 
-def load_judge(js: JudgeSettings | None = None, claims_llm=None) -> Judge | None:
+def load_source_judge(claims_llm=None) -> Judge | None:
+    """The judge of faithfulness alone, from JUDGE_SOURCE_*, or None if unset.
+
+    The same settings as JUDGE_*, with that prefix.  Checking claims against
+    excerpts and comparing an answer with the reference are different jobs,
+    and the best model for one isn't the best for the other (evals/README.md).
+    """
+    return load_judge(JudgeSettings(_env_prefix=SOURCE_PREFIX), claims_llm, SOURCE_PREFIX)
+
+
+def load_judge(js: JudgeSettings | None = None, claims_llm=None, prefix: str = "JUDGE_") -> Judge | None:
     """The separate judge the JUDGE_* settings describe, or None if unset.
 
     claims_llm: the chat LLM that lists an answer's claims for a decision
     model (the runner passes the answering LLM).
+    prefix: the settings' prefix, for the error messages.
     """
     js = js or JudgeSettings()
     if not js.provider:
+        if js.model:
+            # Half a setting would silently leave the work to another judge.
+            raise ValueError(f"{prefix}MODEL is set but {prefix}PROVIDER is not")
         return None
     if js.provider not in PROVIDERS:
-        raise ValueError(f"JUDGE_PROVIDER={js.provider!r}: use one of {', '.join(PROVIDERS)}")
+        raise ValueError(f"{prefix}PROVIDER={js.provider!r}: use one of {', '.join(PROVIDERS)}")
     if not js.model:
-        raise ValueError("JUDGE_MODEL must be set when JUDGE_PROVIDER is set")
+        raise ValueError(f"{prefix}MODEL must be set when {prefix}PROVIDER is set")
     needs = {"openai_compatible": ("base_url", "api_key"), "gemini_decision": ("api_key",)}
     missing = [n for n in needs.get(js.provider, ()) if not getattr(js, n)]
     if missing:
         raise ValueError(
-            f"JUDGE_PROVIDER={js.provider} needs " + " and ".join(f"JUDGE_{n.upper()}" for n in missing)
+            f"{prefix}PROVIDER={js.provider} needs " + " and ".join(f"{prefix}{n.upper()}" for n in missing)
         )
     if js.provider in DECISION_PROVIDERS and claims_llm is None:
         raise ValueError("a decision-model judge needs a chat LLM to list the claims")
 
     llm = None
     if js.provider == "ollama":
-        llm = _ollama(js)
+        llm = one_at_a_time(_ollama(js))
     elif js.provider == "openai_compatible":
         llm = _openai_compatible(js)
-    decide = _ollama_decide if js.provider == "ollama_decision" else _gemini_decide
-    scorer = ChatScorer(llm) if llm else DecisionScorer(decide(js), claims_llm, js.threshold)
+    if llm:
+        scorer = ChatScorer(llm)
+    else:
+        decide = one_at_a_time(_ollama_decide(js)) if js.provider == "ollama_decision" else _gemini_decide(js)
+        scorer = DecisionScorer(decide, claims_llm, js.threshold)
     unpriced = js.input_price_per_million == 0 and js.output_price_per_million == 0
     return Judge(
         scorer=scorer,
