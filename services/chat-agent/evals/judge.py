@@ -7,9 +7,10 @@
 # app's own LLM_PROVIDER.  Nothing here touches the running app: /chat and
 # /research never read these settings.
 #
-#   JUDGE_PROVIDER=ollama              # ollama | openai_compatible | gemini_decision; empty = answering LLM
+#   JUDGE_PROVIDER=ollama              # ollama | openai_compatible | gemini_decision | ollama_decision;
+#                                      # empty = answering LLM
 #   JUDGE_MODEL=qwen3:8b
-#   JUDGE_BASE_URL=                    # default for ollama: OLLAMA_BASE_URL; unused by gemini_decision
+#   JUDGE_BASE_URL=                    # default for both ollama ones: OLLAMA_BASE_URL; unused by gemini_decision
 #   JUDGE_API_KEY=                     # cloud providers only
 #
 # Two kinds of judge:
@@ -17,8 +18,8 @@
 # - Chat judges (ollama, openai_compatible) get the same prompts as the
 #   default judge: they write JSON verdicts.  They run at temperature 0, so
 #   the same answer gets the same verdict.
-# - Decision models (gemini_decision, e.g. gemini-decision-2) don't write
-#   text at all.  They take material plus yes/no questions and return the
+# - Decision models (gemini_decision, e.g. gemini-decision-2, and the local
+#   ones Ollama serves: ollama_decision, e.g. nimble) don't write text at all.  They take material plus yes/no questions and return the
 #   probability of "yes".  They can't split an answer into claims, so a
 #   chat model lists the claims (the answering LLM: listing is not judging)
 #   and the decision model checks each one against the excerpts.
@@ -41,7 +42,10 @@ from config import Settings, settings
 from evals import metrics
 from llm import LLMResult, TokenUsage
 
-PROVIDERS = ("ollama", "openai_compatible", "gemini_decision")
+PROVIDERS = ("ollama", "openai_compatible", "gemini_decision", "ollama_decision")
+DECISION_PROVIDERS = ("gemini_decision", "ollama_decision")
+LOCAL_PROVIDERS = ("ollama", "ollama_decision")      # free, so a price of 0 is known
+_CHARS_PER_TOKEN = 4          # English prose; only for the max_input_tokens check
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
 
@@ -69,11 +73,16 @@ class JudgeSettings(BaseSettings):
     # requests" (429) or "overloaded" (503).  Free tiers limit requests per
     # minute, so a run of ~30 judge calls can trip it; waiting fixes that.
     max_retries: int = 6
-    # gemini_decision only: a claim counts as supported, and a behavior rule
+    # Decision models only: a claim counts as supported, and a behavior rule
     # as passed, when P(yes) is at least this.  Decision models return
     # calibrated probabilities, so this is a real knob: raise it to make the
     # judge stricter.
     threshold: float = 0.5
+    # ollama_decision only: the most tokens the model reads per question, 0 =
+    # no check.  Small ones (laya: 512) silently drop what doesn't fit, which
+    # can be the very sentence that is wrong, so a longer question becomes a
+    # judge error instead of a verdict on half the text.
+    max_input_tokens: int = 0
 
     model_config = SettingsConfigDict(
         env_prefix="JUDGE_",
@@ -135,7 +144,7 @@ def load_judge(js: JudgeSettings | None = None, claims_llm=None) -> Judge | None
         raise ValueError(
             f"JUDGE_PROVIDER={js.provider} needs " + " and ".join(f"JUDGE_{n.upper()}" for n in missing)
         )
-    if js.provider == "gemini_decision" and claims_llm is None:
+    if js.provider in DECISION_PROVIDERS and claims_llm is None:
         raise ValueError("a decision-model judge needs a chat LLM to list the claims")
 
     llm = None
@@ -143,14 +152,15 @@ def load_judge(js: JudgeSettings | None = None, claims_llm=None) -> Judge | None
         llm = _ollama(js)
     elif js.provider == "openai_compatible":
         llm = _openai_compatible(js)
-    scorer = ChatScorer(llm) if llm else DecisionScorer(_gemini_decide(js), claims_llm, js.threshold)
+    decide = _ollama_decide if js.provider == "ollama_decision" else _gemini_decide
+    scorer = ChatScorer(llm) if llm else DecisionScorer(decide(js), claims_llm, js.threshold)
     unpriced = js.input_price_per_million == 0 and js.output_price_per_million == 0
     return Judge(
         scorer=scorer,
         label=js.label or f"{js.provider}:{js.model}",
         input_price_per_million=js.input_price_per_million,
         output_price_per_million=js.output_price_per_million,
-        prices_known=not (unpriced and js.provider != "ollama"),
+        prices_known=not (unpriced and js.provider not in LOCAL_PROVIDERS),
         llm=llm,
     )
 
@@ -179,8 +189,12 @@ class DecisionScorer:
         self.claims_llm = claims_llm
         self.threshold = threshold
 
-    async def faithfulness(self, context: Sequence[str], answer: str) -> metrics.Faithfulness:
-        claims, claims_usage, error = await metrics.list_claims(self.claims_llm, answer)
+    async def faithfulness(self, context: Sequence[str], answer: str,
+                           claims: list[str] | None = None) -> metrics.Faithfulness:
+        """claims: the answer's claims if they are already listed (rejudge has them)."""
+        claims_usage, error = None, ""
+        if claims is None:
+            claims, claims_usage, error = await metrics.list_claims(self.claims_llm, answer)
         if claims is None:
             return metrics.Faithfulness(None, 0, 0, [], TokenUsage(), error=f"listing claims: {error}",
                                         claims_usage=claims_usage)
@@ -267,6 +281,35 @@ def _gemini_decide(js: JudgeSettings):
         u = body.get("usage") or {}
         tokens = u.get("total_input_tokens", u.get("total_tokens", 0))
         return answers, TokenUsage(tokens, 0, tokens)   # decision models produce no output tokens
+
+    return decide
+
+
+def _ollama_decide(js: JudgeSettings):
+    """A decision model served by Ollama's /v1/systemone (Ollama 0.35 or later)."""
+    base = (js.base_url or settings.ollama_base_url).rstrip("/")
+
+    async def decide(input_text: str, questions: dict) -> tuple[dict, TokenUsage]:
+        # The same questions as Gemini's, with the two descriptions named
+        # "true" and "false".
+        asked = {
+            key: {**q, "criteria": {"true": q["criteria"]["true_description"],
+                                    "false": q["criteria"]["false_description"]}}
+            for key, q in questions.items()
+        }
+        if js.max_input_tokens:
+            longest = max(len(input_text) + len(json.dumps(q)) for q in asked.values())
+            if longest / _CHARS_PER_TOKEN > js.max_input_tokens:
+                raise HTTPException(413, f"too long for judge {js.model}: about "
+                                         f"{longest / _CHARS_PER_TOKEN:.0f} tokens, it reads {js.max_input_tokens}")
+        body = await _post(f"{base}/v1/systemone", {"model": js.model, "state": input_text, "questions": asked},
+                           {}, js.timeout_s, f"judge ollama:{js.model}", js.max_retries)
+        answers = body.get("answers") or {}
+        if missing := set(questions) - set(answers):
+            raise HTTPException(502, f"judge {js.model} returned no answer for {sorted(missing)}: "
+                                     f"{json.dumps(body)[:300]}")
+        tokens = (body.get("usage") or {}).get("input_tokens", 0)
+        return answers, TokenUsage(tokens, 0, tokens)
 
     return decide
 

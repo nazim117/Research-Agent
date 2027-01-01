@@ -66,6 +66,60 @@ async def test_decision_request_matches_the_api():
     assert answers["c0"]["noul"] == 0.9 and usage == TokenUsage(42, 0, 42)
 
 
+def _ollama_js(**kw):
+    return _js(provider="ollama_decision", model="nimble", base_url="http://ollama:11434", **kw)
+
+
+_YES_NO = {"type": "noul", "instructions": "ok?", "criteria": {"true_description": "T", "false_description": "F"}}
+
+
+async def test_ollama_decision_request_matches_the_api():
+    post = AsyncMock(return_value={"answers": {"c0": {"type": "noul", "noul": 0.9}}, "usage": {"input_tokens": 42}})
+    with patch("evals.judge._post", post):
+        answers, usage = await judge_mod._ollama_decide(_ollama_js())("STATE", {"c0": _YES_NO})
+    url, payload = post.call_args.args[:2]
+    assert url == "http://ollama:11434/v1/systemone"
+    assert payload == {"model": "nimble", "state": "STATE", "questions": {
+        "c0": {"type": "noul", "instructions": "ok?", "criteria": {"true": "T", "false": "F"}}}}
+    assert answers["c0"]["noul"] == 0.9 and usage == TokenUsage(42, 0, 42)
+
+
+async def test_text_the_model_would_cut_off_is_an_error_not_a_verdict():
+    post = AsyncMock()
+    with patch("evals.judge._post", post), pytest.raises(HTTPException, match="too long for judge nimble"):
+        await judge_mod._ollama_decide(_ollama_js(max_input_tokens=512))("x" * 4000, {"c0": _YES_NO})
+    post.assert_not_called()
+
+
+async def test_ollama_decision_answers_must_cover_every_question():
+    with patch("evals.judge._post", AsyncMock(return_value={"answers": {}})), \
+            pytest.raises(HTTPException, match="no answer for"):
+        await judge_mod._ollama_decide(_ollama_js())("STATE", {"c0": _YES_NO})
+
+
+def test_ollama_decision_needs_no_key_and_is_free():
+    j = load_judge(_ollama_js(), claims_llm=_claims_llm([]))
+    assert isinstance(j.scorer, DecisionScorer) and j.prices_known
+
+
+async def test_rejudge_reuses_the_listed_claims():
+    from evals.runner import rejudge
+
+    async def no_llm(messages):
+        raise AssertionError("the claims were already listed")
+
+    record = {
+        "run_id": "r1", "config": {"name": "chat", "top_k": 1}, "summary": {"chunks_indexed": 1, "seconds": 1.0},
+        "questions": [{"id": "q1", "question": "?", "answerable": False, "retrieval_ms": 1.0,
+                       "expected_behavior": "answer", "answer": "A [1]", "context": ["text"], "retrieved": [],
+                       "faithfulness": {"score": 1.0, "supported": 2, "total": 2, "error": None, "claims": [
+                           {"claim": "one", "supported": True}, {"claim": "two", "supported": True}]}}],
+    }
+    new = await rejudge(record, DecisionScorer(_decide({"c0": 0.9, "c1": 0.1}), no_llm))
+    f = new["questions"][0]["faithfulness"]
+    assert [(c["claim"], c["supported"]) for c in f["claims"]] == [("one", True), ("two", False)]
+
+
 # ─── scoring ──────────────────────────────────────────────────────────────────
 
 async def test_each_claim_is_one_yes_no_question_against_the_excerpts():

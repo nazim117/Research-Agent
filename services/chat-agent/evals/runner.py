@@ -43,7 +43,7 @@ from chat_pipeline import ChatContext, answer, build_prompt, loop_instructions
 from config import settings
 from evals import metrics
 from evals.dataset import CATEGORIES, Dataset, load_dataset
-from evals.judge import as_scorer
+from evals.judge import DecisionScorer, as_scorer
 from evals.run_config import AGENT_MODES, RunConfig, build_chunker, build_retriever
 from llm import LLMResult, TokenUsage
 
@@ -322,7 +322,7 @@ async def _score_answer(cfg, q, row: dict, context: list[str], tool_calls: list[
         await _judge_row(row, scorer, cfg.top_k)
 
 
-async def _judge_row(row: dict, scorer, top_k: int | None = None) -> None:
+async def _judge_row(row: dict, scorer, top_k: int | None = None, claims: list[str] | None = None) -> None:
     """The judge-scored checks, from what the row saved: question, excerpts, answer.
 
     Shared by a normal run and by rejudge(), so a rejudged run is graded
@@ -340,7 +340,10 @@ async def _judge_row(row: dict, scorer, top_k: int | None = None) -> None:
         return
     # With source labels, as the model saw them (see metrics.labeled_excerpts).
     context, answer = metrics.labeled_excerpts(row, top_k), row["answer"]
-    f = await scorer.faithfulness(context, answer)
+    if claims is not None and isinstance(scorer, DecisionScorer):
+        f = await scorer.faithfulness(context, answer, claims)
+    else:
+        f = await scorer.faithfulness(context, answer)
     row["faithfulness"] = {
         "score": f.score, "supported": f.supported, "total": f.total,
         "claims": f.claims, "error": f.error,
@@ -385,10 +388,14 @@ async def rejudge(record: dict, scorer, judge=None) -> dict:
             f"run {record['run_id']} predates saved excerpts; re-run it with --judge to rejudge it"
         )
     for r in rows:
+        # A decision model can't list claims.  Reusing the listed ones saves
+        # the chat LLM's calls, and every judge then checks the same claims.
+        before = r.get("faithfulness") or {}
+        claims = [c["claim"] for c in before["claims"]] if before.get("score") is not None else None
         for key in ("faithfulness", "behavior", "correctness", "usage_judge", "usage_claims"):
             r.pop(key, None)
         if "answer" in r or "answer_error" in r:
-            await _judge_row(r, scorer, record["config"].get("top_k"))
+            await _judge_row(r, scorer, record["config"].get("top_k"), claims)
 
     known = {f.name for f in dataclasses.fields(RunConfig)}
     cfg = RunConfig(**{k: v for k, v in record["config"].items() if k in known})

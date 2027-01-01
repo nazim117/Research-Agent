@@ -314,7 +314,7 @@ family's answers tends to be kinder to them (self-preference bias). Set
 app itself never reads these:
 
 ```
-JUDGE_PROVIDER=ollama            # or openai_compatible, gemini_decision; unset = the answering LLM
+JUDGE_PROVIDER=ollama            # or openai_compatible, gemini_decision, ollama_decision; unset = the answering LLM
 JUDGE_MODEL=qwen3:8b
 JUDGE_BASE_URL=                  # ollama default: OLLAMA_BASE_URL; required for openai_compatible
 JUDGE_API_KEY=                   # cloud providers only
@@ -358,6 +358,25 @@ added to `cost_judge_usd`.
 The limit to know: the judge only checks the claims the listing step found.
 A claim the listing misses is never judged, so disagreements in `agreement`
 are worth reading claim by claim.
+
+#### Local decision models (Ollama)
+
+`JUDGE_PROVIDER=ollama_decision` is the same judge with a decision model on
+your own computer, through Ollama's `/v1/systemone` (Ollama 0.35 or later).
+No key, no cost:
+
+```bash
+JUDGE_PROVIDER=ollama_decision JUDGE_MODEL=nimble:9b-q4_K_M python -m evals rejudge evals/runs/A.json
+JUDGE_PROVIDER=ollama_decision JUDGE_MODEL=laya JUDGE_MAX_INPUT_TOKENS=512 python -m evals rejudge evals/runs/A.json
+```
+
+`rejudge` reuses the claims the first judge listed, so with a decision model
+it makes no chat LLM calls, and both judges check the same claims.
+
+Set `JUDGE_MAX_INPUT_TOKENS` for a model with a small input (Laya reads 512
+tokens per question and silently drops the rest). A longer question then counts
+as a judge error instead of a verdict on part of the text. The length is an
+estimate, 4 characters per token.
 
 The judge runs at temperature 0, so the same answer gets the same verdict.
 Run files record `judge` next to `llm`, and `compare` shows both.
