@@ -242,6 +242,7 @@ async def test_openai_reasoning_content_is_not_part_of_reply():
     ({"content": "Yes", "reasoning_content": "Hm."}, ("Yes", "Hm.")),           # DeepSeek
     ({"content": "Yes", "reasoning": "Hm."}, ("Yes", "Hm.")),                   # Groq, OpenRouter
     ({"content": "<think>\nHm.\n</think>\n\nYes"}, ("Yes", "Hm.")),             # left in the text
+    ({"content": "[THINK]Hm.[/THINK]Yes"}, ("Yes", "Hm.")),                     # Mistral
     ({"content": "<think>cut off while thin"}, ("", "cut off while thin")),
     ({"content": "Yes"}, ("Yes", "")),                                          # doesn't think
     ({"content": "Yes", "reasoning_content": None}, ("Yes", "")),

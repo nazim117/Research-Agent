@@ -56,8 +56,9 @@ class LLMResult:
     thinking: str = ""
 
 
-# Some servers leave the thinking in the text, in front of the reply.
-_THINK_TAG = re.compile(r"\s*<think>(.*?)(?:</think>|\Z)", re.DOTALL)
+# Some servers leave the thinking in the text, in front of the reply.  Mistral's
+# models write [THINK] where most others write <think>.
+_THINK_TAG = re.compile(r"\s*(?:<think>(.*?)(?:</think>|\Z)|\[THINK\](.*?)(?:\[/THINK\]|\Z))", re.DOTALL)
 
 
 def _split_thinking(message: dict) -> tuple[str, str]:
@@ -68,7 +69,7 @@ def _split_thinking(message: dict) -> tuple[str, str]:
     thinking = next((t for key in ("thinking", "reasoning_content", "reasoning")
                      if isinstance(t := message.get(key), str) and t.strip()), "")
     if not thinking and (tag := _THINK_TAG.match(reply)):
-        thinking, reply = tag[1], reply[tag.end():].lstrip()
+        thinking, reply = tag[1] or tag[2] or "", reply[tag.end():].lstrip()
     return reply, thinking.strip()
 
 
