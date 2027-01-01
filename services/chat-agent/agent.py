@@ -422,13 +422,11 @@ def reply_schema(tools: list[Tool]) -> dict:
     return {"anyOf": [reply(tool=names, args={"type": "object"}), answer]}
 
 
-# Two rules that /chat and the agent share.  Small models skip a warning they
-# have read, and answer for one product or event when the question fits two.
-READ_ALL = (
-    "{a}. Before you answer, check every passage for a warning or an exception that "
-    "applies to the user's case, such as their version or date.  If there is one, "
-    "begin your answer with it.\n"
-    "{b}. If the question fits more than one thing in the sources (two products, two "
+# A rule that /chat and the agent share.  Small models answer for one product or
+# event when the question fits two.  A rule to look for warnings was tried too:
+# it changed nothing in the eval questions that need one.
+EVERY_MATCH = (
+    "{n}. If the question fits more than one thing in the sources (two products, two "
     "events), answer for each of them and say which is which.\n"
 )
 
@@ -468,8 +466,8 @@ def system_prompt(tools: list[Tool], max_steps: int) -> str:
         "   before you go into detail on any of them.  A short answer on every part "
         "   is better than a full answer on one.\n"
         f"{newest}\n"
-        f"{READ_ALL.format(a=6, b=7)}"
-        f"8. You have at most {max_steps} steps in total, so answer as soon as "
+        f"{EVERY_MATCH.format(n=6)}"
+        f"7. You have at most {max_steps} steps in total, so answer as soon as "
         "   you have enough."
     )
 

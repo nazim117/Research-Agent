@@ -212,11 +212,11 @@ _SOURCES_ONLY = (
     "could not find in them, and stop there.  Do not add general knowledge, guesses, "
     "suggestions, options, or places to look.\n"
     "3. If they answer only a part, answer that part and say which part is missing.\n"
-    f"{agent.READ_ALL.format(a=4, b=5)}"
-    "6. Cite the passages you use by number, e.g. [1].  Numbers in earlier messages "
+    f"{agent.EVERY_MATCH.format(n=4)}"
+    "5. Cite the passages you use by number, e.g. [1].  Numbers in earlier messages "
     "belong to earlier answers, so do not copy them.  Something you said earlier "
     "without a number is not a source.\n"
-    "7. A greeting, thanks, or a request about the conversation itself (repeat, "
+    "6. A greeting, thanks, or a request about the conversation itself (repeat, "
     "shorten or translate something) needs no sources: just respond."
 )
 
