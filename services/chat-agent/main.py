@@ -368,7 +368,7 @@ class SourceCheckRequest(BaseModel):
 
 class CheckedClaim(BaseModel):
     claim: str
-    found: bool  # False = not found in the sources, which isn't the same as wrong.
+    found: source_check.Found  # "nowhere" isn't the same as wrong: it may be a conclusion.
 
 
 class SourceCheckResponse(BaseModel):

@@ -19,6 +19,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from typing import Literal
 
 import httpx
 from fastapi import HTTPException
@@ -62,6 +63,10 @@ _CLAIM_CRITERIA = {
     ),
 }
 
+# Where a claim was found.  "conversation": only in earlier messages.  The user
+# may have said it, or an earlier reply that was wrong, so it isn't a source.
+Found = Literal["sources", "conversation", "nowhere"]
+
 ChatLLM = Callable[[list[dict]], Awaitable[LLMResult]]
 
 
@@ -76,7 +81,7 @@ class CheckFailed(Exception):
 @dataclass
 class ClaimVerdict:
     claim: str
-    found: bool
+    found: Found
 
 
 @dataclass
@@ -168,8 +173,8 @@ async def check_answer(answer: str, passages: Sequence[tuple[str, str]], earlier
 
     passages: (source label, text) of every citation
     earlier:  the messages before the answer, {"role", "content"}, oldest
-              first.  An answer may rest on what the user said, or be about
-              an earlier reply; without these, such claims look made up.
+              first.  An answer may repeat what the user said, or be about an
+              earlier reply; without these, such claims look made up.
     Raises CheckFailed with a message for the user.
     """
     claims, _, error = await list_claims(llm, answer)
@@ -178,34 +183,33 @@ async def check_answer(answer: str, passages: Sequence[tuple[str, str]], earlier
         raise CheckFailed("The language model couldn't list the answer's claims.")
     if not claims:
         return SourceCheck()
-    context = [f"source: {source}\n{text}" for source, text in passages] + [
-        _as_excerpt(m) for m in earlier[-EARLIER_MESSAGES:]
-    ]
     try:
-        chances = await _supported(excerpts_text(context), claims)
+        in_sources = await _supported([f"source: {source}\n{text}" for source, text in passages], claims)
+        # Asked apart, and only about the rest.  In one list with the passages,
+        # an earlier wrong reply made the same false claim count as found, and
+        # made true claims it contradicts fail.
+        rest = [c for c, yes in zip(claims, in_sources, strict=True) if not yes]
+        said = [f"{m['role']}: {m['content'][:EARLIER_CHARS]}" for m in earlier[-EARLIER_MESSAGES:]]
+        in_chat = await _supported(said, rest) if rest and said else []
     except TooLong as exc:
         raise CheckFailed("The answer and its sources are too long to check.") from exc
-    return SourceCheck([ClaimVerdict(c, p >= THRESHOLD) for c, p in zip(claims, chances, strict=True)])
+    only_said = {c for c, yes in zip(rest, in_chat, strict=False) if yes}
+    return SourceCheck([
+        ClaimVerdict(c, "sources" if yes else "conversation" if c in only_said else "nowhere")
+        for c, yes in zip(claims, in_sources, strict=True)
+    ])
 
 
-def _as_excerpt(message: dict) -> str:
-    # An earlier reply may itself be wrong, so it counts as what was said, not
-    # as a source for what is true.
-    who = ("said by the user in this conversation" if message["role"] == "user" else
-           "the assistant's previous answer; shows only what it said, not that it is true")
-    return f"source: {who}\n{message['content'][:EARLIER_CHARS]}"
-
-
-async def _supported(text: str, claims: Sequence[str]) -> list[float]:
-    """P(supported) per claim.  All in one request; if that is too long, in halves."""
+async def _supported(excerpts: Sequence[str], claims: Sequence[str]) -> list[bool]:
+    """Per claim.  All in one request; if that is too long, in halves."""
     try:
-        answers = await _ask_ollama(text, claim_questions(claims))
+        answers = await _ask_ollama(excerpts_text(excerpts), claim_questions(claims))
     except TooLong:
         if len(claims) == 1:
             raise
         middle = len(claims) // 2
-        return await _supported(text, claims[:middle]) + await _supported(text, claims[middle:])
-    return [float(answers[f"c{i}"]["noul"]) for i in range(len(claims))]
+        return await _supported(excerpts, claims[:middle]) + await _supported(excerpts, claims[middle:])
+    return [float(answers[f"c{i}"]["noul"]) >= THRESHOLD for i in range(len(claims))]
 
 
 async def _ask_ollama(text: str, questions: dict) -> dict:

@@ -12,10 +12,10 @@ async function ask(page, overrides) {
   await expect(page.getByTestId('chat-message')).toContainText(overrides.chat?.reply ?? FIXTURES.chatReply.reply);
 }
 
-const claim = (text, found) => ({ claim: text, found });
+const claim = (text, found = 'sources') => ({ claim: text, found });
 
 test('claims that are not in the sources are listed', async ({ page }) => {
-  await ask(page, { sourceCheck: { checked: true, reason: '', claims: [claim('It ships Friday', true), claim('It ships at noon', false)] } });
+  await ask(page, { sourceCheck: { checked: true, reason: '', claims: [claim('It ships Friday'), claim('It ships at noon', 'nowhere'), claim('You are on the web team', 'conversation')] } });
   const sent = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/source-check'));
   await page.getByTestId('source-check-button').click();
   const body = (await sent).postDataJSON();
@@ -24,13 +24,14 @@ test('claims that are not in the sources are listed', async ({ page }) => {
   expect(body.earlier).toEqual([{ role: 'user', content: 'When do we ship?' }]);
 
   const result = page.getByTestId('source-check-result');
-  await expect(result).toContainText('1 of 2 claims not found in the sources');
-  await expect(result.getByRole('listitem')).toHaveText(['It ships at noon']);
+  await expect(result).toContainText('1 of 3 claims not found in the sources');
+  await expect(result.getByRole('listitem')).toHaveText(['It ships at noon', 'You are on the web team']);
+  await expect(result).toContainText('1 of 3 claims only said earlier in this chat');
   await expect(result).not.toContainText('It ships Friday');
 });
 
 test('a reply that holds up says so', async ({ page }) => {
-  await ask(page, { sourceCheck: { checked: true, reason: '', claims: [claim('a', true), claim('b', true)] } });
+  await ask(page, { sourceCheck: { checked: true, reason: '', claims: [claim('a'), claim('b')] } });
   await page.getByTestId('source-check-button').click();
   await expect(page.getByTestId('source-check-result')).toContainText('All 2 claims were found in the sources.');
 });

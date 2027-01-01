@@ -46,20 +46,32 @@ def _answer(body, chance):
 async def test_each_claim_gets_its_own_verdict(ollama):
     ollama.reply = lambda body: _answer(body, lambda q: 0.9 if "8090" in q else 0.2)
     r = await source_check.check_answer("…", PASSAGES, [], _llm("port is 8090", "it runs on Windows"))
-    assert [(c.claim, c.found) for c in r.claims] == [("port is 8090", True), ("it runs on Windows", False)]
+    assert [(c.claim, c.found) for c in r.claims] == [
+        ("port is 8090", "sources"), ("it runs on Windows", "nowhere")]
     body = ollama.asked[0]
     assert body["model"] == "nimble" and "source: notes.md\nThe port is 8090." in body["state"]
     assert set(body["questions"]["c0"]["criteria"]) == {"true", "false"}
 
 
-async def test_the_conversation_is_shown_but_an_old_answer_is_no_source(ollama):
+async def test_the_conversation_is_asked_apart_and_only_about_the_rest(ollama):
+    def chance(body):
+        known = "Linux" if "I use Linux." in body["state"] else "8090"
+        return _answer(body, lambda q: 0.9 if known in q else 0.1)
+    ollama.reply = chance
     earlier = [{"role": "user", "content": f"old {i}"} for i in range(9)]
     earlier += [{"role": "assistant", "content": "It was 150,000."}, {"role": "user", "content": "I use Linux."}]
-    await source_check.check_answer("…", PASSAGES, earlier, _llm("x"))
-    state = ollama.asked[0]["state"]
-    assert "said by the user in this conversation\nI use Linux." in state
-    assert "not that it is true\nIt was 150,000." in state
-    assert "old 5" in state and "old 4" not in state            # the last 6 only
+    r = await source_check.check_answer("…", PASSAGES, earlier, _llm("port 8090", "the user has Linux", "made up"))
+    assert [c.found for c in r.claims] == ["sources", "conversation", "nowhere"]
+    first, second = ollama.asked
+    # An earlier wrong reply must not vouch for a claim as if it were a source.
+    assert "150,000" not in first["state"] and "8090" not in second["state"]
+    assert "assistant: It was 150,000." in second["state"] and len(second["questions"]) == 2
+    assert "old 5" in second["state"] and "old 4" not in second["state"]   # the last 6 only
+
+
+async def test_nothing_left_to_ask_the_conversation(ollama):
+    await source_check.check_answer("…", PASSAGES, [{"role": "user", "content": "hi"}], _llm("x"))
+    assert len(ollama.asked) == 1
 
 
 async def test_too_long_is_split_then_given_up(ollama):
@@ -67,7 +79,8 @@ async def test_too_long_is_split_then_given_up(ollama):
     ollama.reply = lambda b: too_long if len(b["questions"]) > 2 else _answer(
         b, lambda q: 0.9 if q.endswith("c") else 0.1)
     r = await source_check.check_answer("…", PASSAGES, [], _llm("a", "b", "c", "d", "e"))
-    assert [(c.claim, c.found) for c in r.claims] == [(x, x == "c") for x in "abcde"]   # order kept
+    assert [(c.claim, c.found) for c in r.claims] == [
+        (x, "sources" if x == "c" else "nowhere") for x in "abcde"]   # order kept
     ollama.reply = lambda b: too_long
     with pytest.raises(source_check.CheckFailed, match="too long"):
         await source_check.check_answer("…", PASSAGES, [], _llm("a", "b"))
@@ -105,7 +118,7 @@ async def test_route(ollama, monkeypatch):
     async with REAL_CLIENT(transport=ASGITransport(app=main.app), base_url="http://test") as client:
         assert (await client.get("/source-check")).json() == {"enabled": True}
         r = await client.post("/projects/p1/source-check", json=body)
-        assert r.json() == {"checked": True, "reason": "", "claims": [{"claim": "port is 8090", "found": True}]}
+        assert r.json() == {"checked": True, "reason": "", "claims": [{"claim": "port is 8090", "found": "sources"}]}
         ollama.reply = lambda b: httpx.Response(404)
         r = await client.post("/projects/p1/source-check", json=body)
         assert r.status_code == 200 and r.json()["checked"] is False and "ollama pull" in r.json()["reason"]

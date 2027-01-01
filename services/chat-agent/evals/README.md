@@ -418,8 +418,9 @@ by Claude, not by a person. Both models were given claims DeepSeek had already
 listed; a new run still needs a chat LLM for that step.
 
 For sources, use `nimble:9b-q4_K_M` (5.6 GB). It gave the same verdict as the
-9.5 GB default on 602 of 607 claims and caught 58 of 60 claims with a number
-changed on purpose (the default: 59). On an 8 GB card, one answer's source
+9.5 GB default on 602 of 607 claims. Of 60 claims with a number changed on
+purpose it caught 54 when asked about each alone. (Asked next to the true
+version, which is easier, it caught 58 and the default 59.) On an 8 GB card, one answer's source
 check took 1.2 s (median), against 3.4 s.
 
 Known limits:

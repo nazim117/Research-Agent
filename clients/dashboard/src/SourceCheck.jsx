@@ -53,11 +53,9 @@ function Result({ result }) {
     return <div className="source-check-line"><IconAlert /> Couldn&apos;t check this answer. {result.reason}</div>;
   }
   const total = result.claims.length;
-  const missing = result.claims.filter(c => !c.found);
-  if (total === 0) {
-    return <div className="source-check-line">This answer makes no factual claims to check.</div>;
-  }
-  if (missing.length === 0) {
+  const missing = result.claims.filter(c => c.found === 'nowhere');
+  const onlySaid = result.claims.filter(c => c.found === 'conversation');
+  if (missing.length + onlySaid.length === 0) {
     return (
       <div className="source-check-line ok">
         <IconCheck /> {total === 1 ? 'The 1 claim was' : `All ${count(total)} were`} found in the sources.
@@ -66,13 +64,33 @@ function Result({ result }) {
   }
   return (
     <>
-      <div className="source-check-line missing">
-        <IconAlert /> {missing.length} of {count(total)} not found in the sources:
-      </div>
-      <ul className="source-check-claims">
-        {missing.map((c, i) => <li key={i}>{c.claim}</li>)}
-      </ul>
-      <div className="source-check-note">That doesn&apos;t have to mean wrong. It can be a conclusion the sources don&apos;t spell out.</div>
+      {missing.length > 0 && (
+        <>
+          <div className="source-check-line missing">
+            <IconAlert /> {missing.length} of {count(total)} not found in the sources:
+          </div>
+          <ClaimList claims={missing} />
+          <div className="source-check-note">
+            That doesn&apos;t have to mean wrong. It can be a conclusion the sources don&apos;t spell out.
+          </div>
+        </>
+      )}
+      {onlySaid.length > 0 && (
+        <>
+          <div className="source-check-line missing">
+            <IconAlert /> {onlySaid.length} of {count(total)} only said earlier in this chat, not in the sources:
+          </div>
+          <ClaimList claims={onlySaid} />
+        </>
+      )}
     </>
+  );
+}
+
+function ClaimList({ claims }) {
+  return (
+    <ul className="source-check-claims">
+      {claims.map((c, i) => <li key={i}>{c.claim}</li>)}
+    </ul>
   );
 }

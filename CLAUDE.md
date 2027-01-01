@@ -206,6 +206,8 @@ A button under an answer, off until `SOURCE_CHECK_MODEL` names a decision model
 in Ollama (`nimble:9b-q4_K_M`). `POST /projects/{id}/source-check` gets the
 answer, its citations and the messages before it from the dashboard; the chat
 LLM lists the claims and the decision model checks each against the passages.
+What isn't there is asked again about the earlier messages alone: shown together
+with the passages, an earlier wrong reply made its own false claim pass.
 Nothing is saved. "Couldn't check" is a 200 with a `reason`. A claim that isn't
 found may still be right (a conclusion), so never call it wrong in the UI. The
 evals' `ollama_decision` judge uses the same prompts and questions from this

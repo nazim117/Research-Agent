@@ -841,6 +841,7 @@ dialog.passage-dialog { margin: auto; padding: 0; color: var(--text); }
 .source-check-line.ok svg { color: var(--green); }
 .source-check-line.missing svg { color: var(--amber); }
 .source-check-claims { margin: 6px 0; padding-left: 32px; color: var(--text); line-height: 1.6; }
+.source-check-claims + .source-check-line, .source-check-note + .source-check-line { margin-top: 8px; }
 .source-check-note { padding-left: 19px; color: var(--text-3); }
 
 /* Fingers need a bigger target than a mouse pointer. */
