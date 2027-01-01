@@ -76,6 +76,42 @@ def test_parse_action_accepts_unescaped_quotes_in_an_answer():
     assert parse_action(reply)["answer"] == 'It says "same hardware" [2].\nAnd "fast" [3].'
 
 
+# Seen with DeepSeek on "Who founded Harbor Data?": shown to the user as the answer.
+DSML = (
+    '<｜｜DSML｜｜ calls> <｜｜DSML｜｜ invoke name="search_notion"> '
+    '<｜｜DSML｜｜ parameter name="query" string="true">Harbor Data</｜｜DSML｜｜ parameter> '
+    '</｜｜DSML｜｜ invoke> </｜｜DSML｜｜ calls>'
+)
+
+
+def test_parse_action_reads_deepseeks_own_tool_calls():
+    assert parse_action(DSML) == {"tool": "search_notion", "args": {"query": "Harbor Data"}}
+    nested = ('<｜DSML｜function_calls>\n<｜DSML｜invoke name="t">\n<｜DSML｜parameter name="args" string="false">'
+              '{"query": "x"}</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>')
+    assert parse_action(nested) == {"tool": "t", "args": {"query": "x"}}
+
+
+def test_parse_action_takes_one_call_and_survives_a_cut_off_one():
+    assert parse_action(DSML + DSML.replace("Harbor", "Other"))["args"] == {"query": "Harbor Data"}
+    assert parse_action(DSML[:110]) == {"tool": "search_notion", "args": {}}
+
+
+def test_parse_action_leaves_an_answer_about_the_markup_alone():
+    assert parse_action(json.dumps({"answer": f"It writes {DSML}"})) == {"answer": f"It writes {DSML}"}
+
+
+async def test_deepseeks_own_tool_call_runs_and_is_never_the_answer():
+    log = []
+    start = agent.Start([{"role": "user", "content": "Who founded Harbor Data?"}], plain_answers=True)
+    llm = scripted(DSML, answer("I couldn't find it."))
+    out = await run_agent("Who founded Harbor Data?", [search("search_notion", log=log)], llm, start=start)
+    assert log == [{"query": "Harbor Data"}]
+    assert out.answer == "I couldn't find it."
+    # Also when it may no longer search.
+    out = await run_agent("q", [search("search_notion")], scripted(DSML, DSML), AgentLimits(max_steps=1), start=start)
+    assert "DSML" not in out.answer
+
+
 def test_parse_action_rejects_no_json():
     with pytest.raises(ValueError):
         parse_action("I think the answer is March.")
