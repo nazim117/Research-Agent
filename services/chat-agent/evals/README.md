@@ -366,7 +366,7 @@ your own computer, through Ollama's `/v1/systemone` (Ollama 0.35 or later).
 No key, no cost:
 
 ```bash
-JUDGE_PROVIDER=ollama_decision JUDGE_MODEL=nimble:9b-q4_K_M python -m evals rejudge evals/runs/A.json
+JUDGE_PROVIDER=ollama_decision JUDGE_MODEL=nimble python -m evals rejudge evals/runs/A.json
 JUDGE_PROVIDER=ollama_decision JUDGE_MODEL=laya python -m evals rejudge evals/runs/A.json
 ```
 
@@ -380,6 +380,21 @@ checks. `num_ctx` in the request doesn't change that; a copy of the model does:
 ```bash
 printf 'FROM laya\nPARAMETER num_ctx 8192\n' > /tmp/Modelfile && ollama create laya-8k -f /tmp/Modelfile
 ```
+
+Tried on 2027-01-01 with `nimble:latest` (9B, Q8) and `laya:latest` (421M):
+
+| | sources: agrees with Nazim's 40 grades | bad caught | good rejected | right or wrong: agrees with 150 labels | not-right caught | right rejected |
+|---|---|---|---|---|---|---|
+| DeepSeek | 36 | 4 of 4 | 4 of 36 | 148 | 21 of 22 | 1 of 128 |
+| nimble | 39 | 3 of 4 | 0 of 36 | 142 | 15 of 22 | 1 of 128 |
+| laya (8,192 tokens for sources) | 14 | 2 of 4 | 24 of 36 | 128 | 11 of 22 | 11 of 128 |
+| passing every answer | 36 | 0 of 4 | 0 of 36 | 128 | 0 of 22 | 0 of 128 |
+
+Nimble is a good candidate for faithfulness, but 4 bad answers are too few to
+be sure. Keep DeepSeek for right or wrong: nimble passed 7 of the 22 answers
+that weren't right. Laya isn't usable as a judge here. The 150 labels were made
+by Claude, not by a person. Both models were given claims DeepSeek had already
+listed; a new run still needs a chat LLM for that step.
 
 The judge runs at temperature 0, so the same answer gets the same verdict.
 Run files record `judge` next to `llm`, and `compare` shows both.
