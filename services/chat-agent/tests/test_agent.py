@@ -112,6 +112,19 @@ async def test_deepseeks_own_tool_call_runs_and_is_never_the_answer():
     assert "DSML" not in out.answer
 
 
+async def test_thinking_is_in_the_steps_but_not_sent_back_to_the_model():
+    sent = []
+
+    async def llm(messages):
+        sent.append(json.dumps(messages))
+        reply = tool_call("launch") if len(sent) == 1 else answer("March [1].")
+        return LLMResult(json.dumps(reply), TokenUsage(1, 1, 2), thinking=f"secret thought {len(sent)}")
+
+    out = await run_agent(QUESTION, [search()], llm)
+    assert [agent.step_to_dict(s)["thinking"] for s in out.steps] == ["secret thought 1", "secret thought 2"]
+    assert "secret thought" not in sent[1]
+
+
 def test_parse_action_rejects_no_json():
     with pytest.raises(ValueError):
         parse_action("I think the answer is March.")

@@ -281,6 +281,7 @@ class ResearchRequest(BaseModel):
 class ResearchStep(BaseModel):
     step: int
     thought: str
+    thinking: str = ""  # of a reasoning model; not checked against the sources
     tool: str | None
     args: dict
     observation: str

@@ -600,6 +600,8 @@ body.pane-resizing * { user-select: none; }
   max-height: 220px; overflow-y: auto;
 }
 
+.agent-thinking-note { font-style: italic; }
+
 .agent-step-error { color: var(--amber); font-size: 11px; }
 
 /* The researchers of one step, each with steps of its own. */

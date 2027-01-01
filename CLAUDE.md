@@ -219,7 +219,9 @@ A second answer path next to `/chat`. Instead of one retrieval and one LLM
 call, the model works in a loop: each step it replies with one JSON object,
 either `{"tool": ..., "args": {...}}` or `{"answer": ...}`. The loop runs the
 tool, sends the result back as the next message, and repeats. An exact repeat
-of a call that gave a result is refused. JSON in the
+of a call that gave a result is refused. A reasoning model's thinking
+(`LLMResult.thinking`, "" for other models) is kept in each step for the trace
+only: it is never sent back to the model, saved or used as a source. JSON in the
 reply rather than a provider's native tool calling, so it works with every
 backend `llm.py` supports. Tools: `search_documents`
 (`chat_pipeline.retrieve_documents`, the document half of `retrieve`, split

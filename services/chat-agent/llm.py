@@ -12,6 +12,7 @@
 
 import dataclasses
 import logging
+import re
 from dataclasses import dataclass
 
 import httpx
@@ -50,12 +51,31 @@ class LLMResult:
     text: str
     usage: TokenUsage = dataclasses.field(default_factory=TokenUsage)
     truncated: bool = False
+    # What a reasoning model thought before the reply, "" for other models.  To
+    # show the user only: it is no part of the answer and never goes back to the model.
+    thinking: str = ""
+
+
+# Some servers leave the thinking in the text, in front of the reply.
+_THINK_TAG = re.compile(r"\s*<think>(.*?)(?:</think>|\Z)", re.DOTALL)
+
+
+def _split_thinking(message: dict) -> tuple[str, str]:
+    """(reply, thinking) from a provider's message, whichever way it sends them:
+    Ollama "thinking", DeepSeek "reasoning_content", Groq and OpenRouter
+    "reasoning".  A model that doesn't think sends none of them."""
+    reply = message.get("content") or ""      # null when the cap ran out first
+    thinking = next((t for key in ("thinking", "reasoning_content", "reasoning")
+                     if isinstance(t := message.get(key), str) and t.strip()), "")
+    if not thinking and (tag := _THINK_TAG.match(reply)):
+        thinking, reply = tag[1], reply[tag.end():].lstrip()
+    return reply, thinking.strip()
 
 
 # ─── Backend implementations ──────────────────────────────────────────────────
 
-async def _chat_ollama(messages: list[dict]) -> tuple[str, dict, bool]:
-    """Call Ollama /api/chat and return (reply_text, usage_dict, truncated).
+async def _chat_ollama(messages: list[dict]) -> LLMResult:
+    """Call Ollama /api/chat.
 
     Ollama returns token counts as prompt_eval_count / eval_count.
     We normalise these to the OpenAI field names so callers see a uniform shape.
@@ -96,7 +116,7 @@ async def _chat_ollama(messages: list[dict]) -> tuple[str, dict, bool]:
         raise HTTPException(502, f"Ollama returned {r.status_code}: {r.text}")
 
     body = r.json()
-    reply = body["message"]["content"]
+    reply, thinking = _split_thinking(body["message"])
 
     # Ollama nests token counts at the top level of the response.
     # prompt_eval_count is the number of tokens in the input (prompt + history).
@@ -113,15 +133,13 @@ async def _chat_ollama(messages: list[dict]) -> tuple[str, dict, bool]:
             f"{settings.ollama_chat_model} ran out of context before writing a reply. "
             f"Raise OLLAMA_NUM_CTX (now {settings.ollama_num_ctx}), which takes more memory.",
         )
-    return reply, usage, truncated
+    return LLMResult(reply, TokenUsage.from_dict(usage), truncated, thinking)
 
 
-async def _chat_openai_compatible(messages: list[dict]) -> tuple[str, dict, bool]:
+async def _chat_openai_compatible(messages: list[dict]) -> LLMResult:
     """Call any OpenAI-compatible /chat/completions endpoint.
 
-    Returns (reply_text, usage_dict, truncated) where usage_dict has
-    prompt_tokens, completion_tokens, and total_tokens (direct from the API
-    response) and truncated is True when the output-token cap was hit.
+    The usage is the API's own; truncated is True when the output-token cap was hit.
     """
     payload = {
         "model": settings.openai_model,
@@ -155,10 +173,7 @@ async def _chat_openai_compatible(messages: list[dict]) -> tuple[str, dict, bool
 
     body = r.json()
     choice = body["choices"][0]
-    # Reasoning models return their thinking in a separate field
-    # (reasoning_content) and may leave content null when the cap ran out
-    # before the answer began, so treat null as "".
-    reply = choice["message"].get("content") or ""
+    reply, thinking = _split_thinking(choice["message"])
     truncated = choice.get("finish_reason") == "length"
     if truncated and not reply:
         # The whole budget went on reasoning.  Returning "" would look like a
@@ -181,7 +196,7 @@ async def _chat_openai_compatible(messages: list[dict]) -> tuple[str, dict, bool
         "completion_tokens": raw_usage.get("completion_tokens", 0),
         "total_tokens": raw_usage.get("total_tokens", 0),
     }
-    return reply, usage, truncated
+    return LLMResult(reply, TokenUsage.from_dict(usage), truncated, thinking)
 
 
 # ─── Dispatcher ───────────────────────────────────────────────────────────────
@@ -201,19 +216,15 @@ async def chat_with_usage(messages: list[dict]) -> LLMResult:
         HTTPException(502): Backend unreachable or returned an error.
     """
     p = settings.llm_provider
-
     if p == "ollama":
-        reply, usage, truncated = await _chat_ollama(messages)
-    elif p == "openai_compatible":
-        reply, usage, truncated = await _chat_openai_compatible(messages)
-    else:
-        raise HTTPException(
-            500,
-            f"Unknown LLM_PROVIDER {p!r}. Valid options: ollama, openai_compatible. "
-            "Fix the LLM_PROVIDER env var and restart.",
-        )
-
-    return LLMResult(text=reply, usage=TokenUsage.from_dict(usage), truncated=truncated)
+        return await _chat_ollama(messages)
+    if p == "openai_compatible":
+        return await _chat_openai_compatible(messages)
+    raise HTTPException(
+        500,
+        f"Unknown LLM_PROVIDER {p!r}. Valid options: ollama, openai_compatible. "
+        "Fix the LLM_PROVIDER env var and restart.",
+    )
 
 
 async def chat(messages: list[dict]) -> str:

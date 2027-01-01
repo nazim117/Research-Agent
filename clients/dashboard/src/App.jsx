@@ -580,6 +580,12 @@ function AgentStepRow({ step }) {
     <li className={`agent-step ${step.status}`} data-testid="agent-step">
       <span className="agent-step-marker" aria-hidden="true" />
       <div className="agent-step-body">
+        {step.thinking && (
+          <details className="agent-observation" data-testid="agent-thinking">
+            <summary>Thinking <span className="agent-thinking-note">· not checked against your sources</span></summary>
+            <pre>{step.thinking}</pre>
+          </details>
+        )}
         {step.thought
           ? <div className="agent-thought" data-testid="agent-thought">{step.thought}</div>
           : step.status === 'thinking' && <div className="agent-thought muted">{step.final ? 'Writing the answer…' : 'Thinking…'}</div>}
