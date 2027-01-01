@@ -13,6 +13,9 @@
 import dataclasses
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 import httpx
@@ -73,14 +76,45 @@ def _split_thinking(message: dict) -> tuple[str, str]:
     return reply, thinking.strip()
 
 
+# ─── Agent replies ────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class _AgentReply:
+    schema: dict | None     # the JSON the reply must be, or None for plain text
+
+
+_agent_reply: ContextVar[_AgentReply | None] = ContextVar("agent_reply", default=None)
+
+
+@contextmanager
+def agent_reply(schema: dict | None = None) -> Iterator[None]:
+    """Marks the LLM calls made inside as replies in the agent loop.
+
+    Ollama then writes only JSON that fits `schema` (its structured outputs),
+    and at most OLLAMA_AGENT_MAX_TOKENS.  openai_compatible ignores both: not
+    every provider behind it supports schemas, and it has LLM_MAX_TOKENS.
+
+    A context variable instead of an argument, because the loop gets its LLM as
+    a plain messages-in function that others wrap (deep research's budget, the
+    evals, the tests).
+    """
+    token = _agent_reply.set(_AgentReply(schema))
+    try:
+        yield
+    finally:
+        _agent_reply.reset(token)
+
+
 # ─── Backend implementations ──────────────────────────────────────────────────
 
 async def _chat_ollama(messages: list[dict]) -> LLMResult:
     """Call Ollama /api/chat.
 
-    Ollama returns token counts as prompt_eval_count / eval_count.
-    We normalise these to the OpenAI field names so callers see a uniform shape.
+    Inside agent_reply(), the reply is limited in form and length.  One that
+    hits the limit is asked for again, once: without thinking, which is what
+    usually runs on, and with twice the room, so a long answer still fits.
     """
+    options = {"num_ctx": settings.ollama_num_ctx} if settings.ollama_num_ctx else {}
     payload = {
         "model": settings.ollama_chat_model,
         "messages": messages,
@@ -90,9 +124,58 @@ async def _chat_ollama(messages: list[dict]) -> LLMResult:
         # search results.  An error is better.
         "truncate": False,
         "shift": False,
+        "options": options,
     }
-    if settings.ollama_num_ctx:
-        payload["options"] = {"num_ctx": settings.ollama_num_ctx}
+    wanted = _agent_reply.get()
+    if wanted is not None and wanted.schema is not None:
+        payload["format"] = wanted.schema
+    cap = settings.ollama_agent_max_tokens if wanted is not None else 0
+    if cap <= 0:
+        reply = await _post_ollama(payload)
+        if reply.truncated and not reply.text:
+            raise _out_of_context()
+        return reply
+
+    first = await _post_ollama({**payload, "options": {**options, "num_predict": cap}})
+    if not first.truncated:
+        return first
+    log.warning("Ollama reply cut off after %s tokens, trying once more without thinking",
+                first.usage.completion_tokens)
+    second = await _post_ollama(
+        {**payload, "options": {**options, "num_predict": 2 * cap}, "think": False}
+    )
+    if second.truncated and second.usage.completion_tokens < 2 * cap:
+        raise _out_of_context()       # it wasn't the cap that stopped it
+    if second.truncated:
+        raise HTTPException(
+            502,
+            f"{settings.ollama_chat_model} did not finish its reply within {cap} tokens, nor "
+            f"within {2 * cap} without thinking.  If it needs more room, raise "
+            "OLLAMA_AGENT_MAX_TOKENS.",
+        )
+    a, b = first.usage, second.usage
+    return dataclasses.replace(second, usage=TokenUsage(
+        a.prompt_tokens + b.prompt_tokens,
+        a.completion_tokens + b.completion_tokens,
+        a.total_tokens + b.total_tokens,
+    ))
+
+
+def _out_of_context() -> HTTPException:
+    return HTTPException(
+        502,
+        f"{settings.ollama_chat_model} ran out of context before it finished its reply. "
+        f"Raise OLLAMA_NUM_CTX (now {settings.ollama_num_ctx}), which takes more memory.",
+    )
+
+
+async def _post_ollama(payload: dict) -> LLMResult:
+    """One /api/chat request.  truncated is True when the model was stopped
+    before it was done.
+
+    Ollama returns token counts as prompt_eval_count / eval_count.
+    We normalise these to the OpenAI field names so callers see a uniform shape.
+    """
     try:
         async with httpx.AsyncClient(timeout=settings.llm_timeout_s) as client:
             r = await client.post(f"{settings.ollama_base_url}/api/chat", json=payload)
@@ -127,14 +210,7 @@ async def _chat_ollama(messages: list[dict]) -> LLMResult:
         "completion_tokens": body.get("eval_count", 0),
         "total_tokens": body.get("prompt_eval_count", 0) + body.get("eval_count", 0),
     }
-    truncated = body.get("done_reason") == "length"
-    if truncated and not reply:
-        raise HTTPException(
-            502,
-            f"{settings.ollama_chat_model} ran out of context before writing a reply. "
-            f"Raise OLLAMA_NUM_CTX (now {settings.ollama_num_ctx}), which takes more memory.",
-        )
-    return LLMResult(reply, TokenUsage.from_dict(usage), truncated, thinking)
+    return LLMResult(reply, TokenUsage.from_dict(usage), body.get("done_reason") == "length", thinking)
 
 
 async def _chat_openai_compatible(messages: list[dict]) -> LLMResult:

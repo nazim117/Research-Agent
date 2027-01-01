@@ -60,6 +60,14 @@ class Settings(BaseSettings):
     # turns an empty reply into a timeout.  Applies to both backends.
     llm_timeout_s: float = 120.0
 
+    # The same cap for one reply of the agent loop (/chat and /research) on
+    # Ollama, hidden thinking included.  A small local model sometimes never
+    # stops: it writes until its context is full and the call times out.  A
+    # reply that hits the cap is asked for once more, without thinking and with
+    # twice the room.  0 = no cap.  Other Ollama calls (transcripts,
+    # flashcards, the deep research report, ...) are never capped.
+    ollama_agent_max_tokens: int = 2000
+
     # Prices in USD per million tokens, for the /research agent's dollar
     # budget and cost report.  0 = unknown (the default): cost is reported as
     # null and only the token budget applies.  Set them to your provider's

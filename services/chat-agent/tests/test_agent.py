@@ -13,7 +13,7 @@ from fastapi import HTTPException
 import agent
 import chat_pipeline
 from agent import AgentLimits, Source, Tool, ToolError, parse_action, run_agent
-from llm import LLMResult, TokenUsage
+from llm import LLMResult, TokenUsage, _agent_reply
 from rag import Chunk
 from web_tools import WebToolError
 
@@ -261,6 +261,65 @@ async def test_malformed_reply_gets_a_correction_and_can_recover():
     assert r.stop_reason == "answered"
     assert r.steps[0].error == "reply was not a JSON object"
     assert "not a JSON object" in llm.calls[1][-1]["content"]
+
+
+async def test_json_that_is_neither_a_tool_call_nor_an_answer_is_corrected():
+    # Seen with ministral-3: the tool's name as a key instead of under "tool".
+    broken = {"thought": "t", "search_documents": {"query": "launch"}}
+    llm = scripted(broken, answer("March [1]"))
+    r = await run_agent(QUESTION, [search()], llm)
+    assert r.steps[0].error == "reply was not a JSON object" and r.steps[0].tool is None
+    assert r.answer == "March [1]"
+
+
+async def test_broken_json_on_the_last_step_is_not_shown():
+    llm = scripted('{"thought": "t", "answer": {"Ant": 42,000 reads [1]}}', "Ant does 42,000 reads [1].")
+    r = await run_agent(QUESTION, [search()], llm, AgentLimits(max_steps=1))
+    assert r.answer == "Ant does 42,000 reads [1]."
+
+
+async def test_one_empty_reply_is_asked_for_again():
+    llm = scripted("", answer("March"))
+    r = await run_agent(QUESTION, [search()], llm)
+    assert r.answer == "March" and r.steps[0].error == "the reply was empty"
+    assert "Your reply was empty" in llm.calls[1][-1]["content"]
+    assert all(m["content"] for m in llm.calls[1]), "some providers refuse an empty message"
+
+
+@pytest.mark.parametrize("max_steps", [12, 2, 1])
+async def test_two_empty_replies_in_a_row_stop_the_run(max_steps):
+    llm = scripted("", " ", answer("never asked for"))
+    r = await run_agent(QUESTION, [search()], llm, AgentLimits(max_steps=max_steps))
+    assert r.answer == "" and len(llm.calls) == 2
+    assert "empty reply twice" in r.steps[-1].error
+
+
+async def test_the_llm_is_told_which_json_fits_each_step():
+    seen = []
+
+    async def llm(messages):
+        wanted = _agent_reply.get()
+        seen.append(wanted and wanted.schema)
+        return LLMResult(json.dumps(tool_call("again")))
+    await run_agent(QUESTION, [search()], llm, AgentLimits(max_steps=2))
+    any_step, last_step, rescue = seen
+    assert any_step["anyOf"][0]["properties"]["tool"]["enum"] == ["search_documents"]
+    assert last_step["required"] == ["thought", "answer"], "no more tools"
+    assert last_step["properties"]["answer"] == {"type": "string"}
+    assert rescue is None, "the rescue answer is plain text"
+    assert _agent_reply.get() is None, "nothing after the loop is limited"
+
+
+@pytest.mark.parametrize("value, shown", [
+    ("March [1].", "March [1]."),
+    ({"max_size": "64 KB", "source": "[1]"}, "- max size: 64 KB\n- source: [1]"),
+    ({"Ant": {"reads": 5, "ok": True}, "refs": ["[1]", "[2]"]}, "- Ant: reads: 5, ok: Yes\n- refs: [1], [2]"),
+    (["a [1]", "b [2]"], "- a [1]\n- b [2]"),
+    (28, "28"),
+    (None, ""),
+])
+def test_an_answer_that_is_not_text_is_made_readable(value, shown):
+    assert agent._answer_text({"answer": value}) == shown
 
 
 async def test_unknown_tool_is_reported_to_the_model():

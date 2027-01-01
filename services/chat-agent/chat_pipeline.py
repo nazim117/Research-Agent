@@ -39,6 +39,7 @@ from llm import LLMResult
 from rag import Chunk, Retriever
 from web_pages import UrlAllowlist
 from web_tools import WebToolError, dated_title
+from weekdays import with_weekdays
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -211,10 +212,11 @@ _SOURCES_ONLY = (
     "could not find in them, and stop there.  Do not add general knowledge, guesses, "
     "suggestions, options, or places to look.\n"
     "3. If they answer only a part, answer that part and say which part is missing.\n"
-    "4. Cite the passages you use by number, e.g. [1].  Numbers in earlier messages "
+    f"{agent.EVERY_MATCH.format(n=4)}"
+    "5. Cite the passages you use by number, e.g. [1].  Numbers in earlier messages "
     "belong to earlier answers, so do not copy them.  Something you said earlier "
     "without a number is not a source.\n"
-    "5. A greeting, thanks, or a request about the conversation itself (repeat, "
+    "6. A greeting, thanks, or a request about the conversation itself (repeat, "
     "shorten or translate something) needs no sources: just respond."
 )
 
@@ -330,7 +332,7 @@ def build_prompt(message: str, session_id: str, ctx: ChatContext, instructions: 
         # Number each chunk so the model can cite precisely (e.g. "[1]") rather
         # than copying the full source label — shorter and less error-prone.
         doc_lines = "\n\n".join(
-            f"[{i + 1}] source: {c.source} (chunk {c.chunk_index})\n{c.text}"
+            f"[{i + 1}] source: {c.source}\n{with_weekdays(c.text)}"
             for i, c in enumerate(relevant_chunks)
         )
         messages.append(
@@ -374,7 +376,7 @@ def build_prompt(message: str, session_id: str, ctx: ChatContext, instructions: 
     # Inject web search results, if the user asked for them.
     if web_results:
         web_lines = "\n\n".join(
-            f"[{len(relevant_chunks) + i + 1}] {dated_title(r)} — {r['url']}\n{r['snippet']}"
+            f"[{len(relevant_chunks) + i + 1}] {dated_title(r)} — {r['url']}\n{with_weekdays(r['snippet'])}"
             for i, r in enumerate(web_results)
         )
         messages.append(
@@ -447,14 +449,28 @@ _NOTHING_FOUND = (
     "the same answer again.\n"
     "Reply with one JSON object, as before."
 )
+_MADE_UP_NUMBERS = (
+    "Your answer cites {wrong}, but there is no source with that number.  The sources are "
+    "numbered {valid}.\n"
+    "- Give the answer again, and cite the number in front of the excerpt that states each fact.\n"
+    "- Leave out facts that no excerpt states.\n"
+    "Reply with one JSON object, as before."
+)
 NOT_FOUND = "I could not find that in your sources."
 
 
 def _check_sources(text: str, citations: list[agent.Citation]) -> str:
     """The rule to answer from sources only, checked in code: models that are
     told so still state facts from memory.  An answer that cites nothing may be
-    fine (a greeting), so the model gets to look at it again, once."""
-    if {c.ref for c in citations}.intersection(agent.cited_refs(text)):
+    fine (a greeting), so the model gets to look at it again, once.  So does
+    one that cites a number no source has."""
+    real, cited = {c.ref for c in citations}, set(agent.cited_refs(text))
+    if real and (wrong := sorted(cited - real)):
+        return _MADE_UP_NUMBERS.format(
+            wrong=", ".join(f"[{n}]" for n in wrong),
+            valid="[1]" if len(real) == 1 else f"[1] to [{max(real)}]",
+        )
+    if cited & real:
         return ""
     return _UNCITED if citations else _NOTHING_FOUND
 
@@ -494,7 +510,7 @@ def _first_search_events(message: str, prompt: Prompt | None = None) -> list[dic
         ]
     found = prompt.citations[: prompt.doc_chunk_count]
     step.observation = agent.trace_text("\n\n".join(
-        f"[{c.ref}] source: {c.source} (chunk {c.chunk_index})\n{c.text}" for c in found
+        f"[{c.ref}] source: {c.source}\n{with_weekdays(c.text)}" for c in found
     ) or "search_documents found nothing.")
     return [agent.step_done_event(step)]
 

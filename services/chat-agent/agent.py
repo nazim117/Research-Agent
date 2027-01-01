@@ -59,9 +59,10 @@ from dataclasses import dataclass, field, replace
 
 from fastapi import HTTPException
 
-from llm import LLMResult, TokenUsage
+from llm import LLMResult, TokenUsage, agent_reply
 from web_pages import UrlAllowlist, page_text, split_passages
 from web_tools import WebToolError, dated_title
+from weekdays import with_weekdays
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -403,6 +404,33 @@ def tool_instructions(tools: list[Tool]) -> str:
     )
 
 
+def reply_schema(tools: list[Tool]) -> dict:
+    """The format of tool_instructions() as a JSON schema, for backends that can
+    enforce it (llm.agent_reply).  Without tools, only an answer fits."""
+    def reply(**fields: dict) -> dict:
+        return {
+            "type": "object",
+            "properties": {"thought": {"type": "string"}, **fields},
+            "required": ["thought", *fields],
+            "additionalProperties": False,
+        }
+
+    answer = reply(answer={"type": "string"})
+    if not tools:
+        return answer
+    names = {"type": "string", "enum": [t.name for t in tools]}
+    return {"anyOf": [reply(tool=names, args={"type": "object"}), answer]}
+
+
+# A rule that /chat and the agent share.  Small models answer for one product or
+# event when the question fits two.  A rule to look for warnings was tried too:
+# it changed nothing in the eval questions that need one.
+EVERY_MATCH = (
+    "{n}. If the question fits more than one thing in the sources (two products, two "
+    "events), answer for each of them and say which is which.\n"
+)
+
+
 def system_prompt(tools: list[Tool], max_steps: int) -> str:
     newest = (
         "5. For anything that changes over time, such as the latest version, compare "
@@ -438,7 +466,8 @@ def system_prompt(tools: list[Tool], max_steps: int) -> str:
         "   before you go into detail on any of them.  A short answer on every part "
         "   is better than a full answer on one.\n"
         f"{newest}\n"
-        f"6. You have at most {max_steps} steps in total, so answer as soon as "
+        f"{EVERY_MATCH.format(n=6)}"
+        f"7. You have at most {max_steps} steps in total, so answer as soon as "
         "   you have enough."
     )
 
@@ -488,6 +517,12 @@ _FINAL_STEP_NOTE = (
     'now, as {"thought": "...", "answer": "..."}, using the results you have.'
 )
 
+# Seen with a reasoning model whose whole reply ends up in its thinking.  Asking
+# it again and again only costs the user time.
+_EMPTY_TWICE = (
+    "The model gave an empty reply twice in a row, so this run was stopped.  Some reasoning "
+    "models put their whole reply in their thinking, which can't be used.  Try another model."
+)
 
 
 def _search_there(unsearched: dict[str, str]) -> str:
@@ -559,6 +594,9 @@ def parse_action(text: str) -> dict:
     raise ValueError("no JSON object in the reply")
 
 
+_FORMAT_KEYS = {"thought", "tool", "answer"}
+
+
 def _args(action: dict) -> dict:
     """The arguments of a tool call.  Models also write them next to "tool"
     instead of inside "args"; what they mean is just as clear."""
@@ -570,9 +608,9 @@ def _args(action: dict) -> dict:
 def _plain_answer(action: dict | None, text: str) -> str:
     """The answer in a reply that isn't in our JSON format, or "" when it looks
     like a failed attempt at it.  JSON of another kind can be part of an answer."""
-    if action is not None and ("tool" in action or "answer" in action):
+    if action is not None and not _FORMAT_KEYS.isdisjoint(action):
         return ""
-    return "" if re.search(r'"(tool|answer)"\s*:', text) else text.strip()
+    return "" if re.search(r'"(thought|tool|answer)"\s*:', text) else text.strip()
 
 
 def _answer_text(action: dict) -> str:
@@ -581,7 +619,34 @@ def _answer_text(action: dict) -> str:
     answer = action["answer"]
     while isinstance(answer, dict) and "answer" in answer:
         answer = answer["answer"]
-    return str(answer)
+    return _as_text(answer)
+
+
+def _as_text(value: object) -> str:
+    """An answer as text to show.  Models also answer with an object or a list,
+    such as {"max_size": "64 KB", "source": "[1]"}, which becomes a list."""
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    if isinstance(value, dict):
+        items = [f"{str(k).replace('_', ' ')}: {_in_line(v)}" for k, v in value.items()]
+    elif isinstance(value, list):
+        items = [_in_line(v) for v in value]
+    else:
+        return str(value)
+    return "\n".join(f"- {i}" for i in items)
+
+
+def _in_line(value: object) -> str:
+    """The same inside a list item, where a nested list doesn't fit."""
+    if isinstance(value, dict):
+        return ", ".join(f"{str(k).replace('_', ' ')}: {_in_line(v)}" for k, v in value.items())
+    if isinstance(value, list):
+        return ", ".join(map(_in_line, value))
+    return _as_text(value)
 
 
 def _call_key(tool: str, args: dict) -> str:
@@ -643,10 +708,18 @@ async def run_agent(
     # Sources of the user's that were not searched yet: {tool: what it searches}.
     unsearched = {t.name: t.must_search for t in tools if t.must_search}
     reminded = False                 # that they were not
+    turned_down = ""                 # the answer that start.check sent back
+    was_empty = False                # the previous reply
 
     def result(answer: str, stop_reason: str) -> AgentResult:
         total = _add(usage, delegated)
         return AgentResult(answer, stop_reason, numbers.citations, steps, total, limits.cost_usd(total))
+
+    def cites_a_source(answer: str) -> str:
+        """An answer that was sent back, if it may be shown when nothing better
+        follows: it must cite at least one source that exists.  Else ""."""
+        real = {c.ref for c in numbers.citations}
+        return answer if real.intersection(cited_refs(answer)) else ""
 
     def over_budget(projected: TokenUsage) -> bool:
         if limits.max_tokens and projected.total_tokens > limits.max_tokens:
@@ -666,23 +739,38 @@ async def run_agent(
         steps.append(step)
         await emit({"type": "step_start", "step": n, "final": final})
         try:
-            reply = await llm(messages)
+            with agent_reply(reply_schema([] if final else tools)):
+                reply = await llm(messages)
         except HTTPException as exc:
             # Timeout, provider down, or a reply eaten by the token cap.
             step.error = f"LLM error {exc.status_code}: {exc.detail}"
             await emit(step_done_event(step))
+            if earlier := cites_a_source(turned_down):
+                return result(earlier, "answered")
             return result("", "llm_error")
         step.usage, step.thinking = reply.usage, reply.thinking
         usage = _add(usage, reply.usage)
+        empty = not reply.text.strip()
+        if empty and was_empty:
+            step.error = _EMPTY_TWICE
+            await emit(step_done_event(step))
+            earlier = cites_a_source(turned_down)
+            return result(earlier, "answered" if earlier else "llm_error")
+        was_empty = empty
         # Only the reply text goes back into the history, not the thinking.
-        messages.append({"role": "assistant", "content": reply.text})
+        if not empty:
+            messages.append({"role": "assistant", "content": reply.text})
 
         try:
             action = parse_action(reply.text)
         except ValueError:
             action = None
+        # What to show if this is the last word and isn't in our format.
+        written = _plain_answer(action, reply.text) if action is None else ""
         if start.plain_answers and (plain := _plain_answer(action, reply.text)):
             action = {"answer": plain}
+        if action is not None and "tool" not in action and "answer" not in action:
+            action = None            # JSON, but neither a tool call nor an answer
         if action is not None:
             step.thought = str(action.get("thought", ""))
             if "answer" not in action:
@@ -705,6 +793,7 @@ async def run_agent(
                 elif not checked:
                     problem = start.check(answer, numbers.citations)
                     checked = bool(problem)
+                    turned_down = answer if problem else ""
             if problem:
                 step.observation = trace_text(problem)
                 messages.append({"role": "user", "content": problem})
@@ -714,12 +803,12 @@ async def run_agent(
             force_final = over_budget(_add(usage, reply.usage))
             continue
 
-        if final and action is None and reply.text.strip():
+        if final and written:
             # On the last step the model was told to answer.  If it answered
             # in plain text instead of JSON, that text is the answer: better
             # than throwing it away for a formatting slip.
             await emit(step_done_event(step))
-            return result(reply.text.strip(), "answered")
+            return result(written, "answered")
 
         if final:
             # Told to answer and didn't (usually it asked for one more tool).
@@ -733,27 +822,37 @@ async def run_agent(
             steps.append(rescue)
             await emit({"type": "step_start", "step": rescue.step, "final": True})
             try:
-                reply = await llm(messages)
+                with agent_reply():
+                    reply = await llm(messages)
             except HTTPException as exc:
                 rescue.error = f"LLM error {exc.status_code}: {exc.detail}"
                 await emit(step_done_event(rescue))
+                if earlier := cites_a_source(turned_down):
+                    return result(earlier, "answered")
                 return result("", stop_reason)
             rescue.usage, rescue.thinking = reply.usage, reply.thinking
             usage = _add(usage, reply.usage)
-            answer = _rescue_text(reply.text)
+            answer = _rescue_text(reply.text) or cites_a_source(turned_down)
             if not answer:
-                rescue.error = "no answer in the rescue reply"
+                rescue.error = (
+                    _EMPTY_TWICE if empty and not reply.text.strip() else "no answer in the rescue reply"
+                )
             await emit(step_done_event(rescue))
             return result(answer, "answered" if answer else stop_reason)
 
         # Work out what to tell the model next.
         if action is None:
-            step.error = "reply was not a JSON object"
+            step.error = "the reply was empty" if empty else "reply was not a JSON object"
             observation = (
-                "Your reply was not a JSON object.  Reply with exactly one JSON "
+                f"Your reply was {'empty' if empty else 'not a JSON object'}.  Reply with exactly one JSON "
                 'object: {"thought": ..., "tool": ..., "args": {...}} or '
                 '{"thought": ..., "answer": ...}.'
             )
+            if turned_down:
+                observation += (
+                    f"\n\nYour earlier answer was:\n{turned_down}\n\n"
+                    "If the excerpts state this, give it again with their numbers."
+                )
         elif action.get("tool") not in by_name:
             step.error = "unknown tool"
             observation = (
@@ -876,7 +975,7 @@ class _Numbers:
                 lines.append(f"[{ref}] (already shown above)")
             else:
                 self._shown.add(ref)
-                lines.append(f"[{ref}] source: {s.source} (chunk {s.chunk_index})\n{s.text}")
+                lines.append(f"[{ref}] source: {s.source}\n{with_weekdays(s.text)}")
             if s.note:
                 lines.append(s.note)
         return f"{tool_name} results:\n\n" + "\n\n".join(lines)

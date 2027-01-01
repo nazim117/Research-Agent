@@ -53,8 +53,8 @@ def test_duplicate_chunks_are_deduplicated_and_numbered():
     ]
     assert p.doc_chunk_count == 2
     knowledge = p.messages[1]["content"]
-    assert "[1] source: a.md (chunk 0)\nsame text" in knowledge
-    assert "[2] source: c.md (chunk 2)\nother text" in knowledge
+    assert "[1] source: a.md\nsame text" in knowledge
+    assert "[2] source: c.md\nother text" in knowledge
     assert "b.md" not in knowledge
 
 
@@ -272,6 +272,51 @@ async def test_an_answer_that_only_cites_made_up_sources_is_not_shown():
     turn = await run_chat(deps, "p", SESSION, "when?")
     assert turn.reply == NOT_FOUND
     assert deps.store.append.await_args.args[-1] == NOT_FOUND
+
+
+async def _answer_to(*replies, passages=2, max_steps=4):
+    llm = _script(*replies)
+    deps, _ = _deps(llm)
+    deps.retriever.retrieve.return_value = [Chunk(0.9, f"{n}.md", 0, f"text {n}") for n in range(passages)]
+    turn = await run_chat(deps, "p", SESSION, "q", limits=AgentLimits(max_steps=max_steps))
+    return turn.reply, llm.calls
+
+
+async def test_the_model_is_told_which_source_numbers_exist():
+    # Seen with qwen3:8b: a right answer that cited [0].
+    reply, calls = await _answer_to("20% [0].", "20% [1].")
+    told = calls[1][-1]["content"]
+    assert "cites [0]" in told and "numbered [1] to [2]" in told
+    assert reply == "20% [1]."
+
+
+async def test_one_made_up_number_among_real_ones_is_corrected_too():
+    reply, calls = await _answer_to("A [1]. B [7].", "A [1].")
+    assert "cites [7]" in calls[1][-1]["content"] and reply == "A [1]."
+
+
+async def test_a_broken_retry_does_not_replace_the_first_answer():
+    # Seen with ministral-3: "28 days", then a search written wrong, which
+    # was shown to the user as the answer.
+    broken = '{"thought": "t", "search_documents": {"query": "dates"}}'
+    reply, calls = await _answer_to('{"answer": "28 days."}', broken, '{"answer": "28 days [1]."}')
+    assert "Your earlier answer was:\n28 days." in calls[2][-1]["content"]
+    assert reply == "28 days [1]."
+
+
+async def test_the_first_answer_is_kept_only_if_it_cites_a_real_source():
+    failed = HTTPException(504, "slow")
+    reply, _ = await _answer_to("A [1]. B [7].", failed)
+    assert reply == "A [1]. B [7]."
+    for unsourced in ("28 days.", "28 days [7]."):
+        with pytest.raises(HTTPException, match="slow"):
+            await _answer_to(unsourced, failed)
+
+
+async def test_two_empty_replies_end_the_turn_with_a_clear_message():
+    # Seen with a thinking Ministral: its whole reply was in its thinking.
+    with pytest.raises(HTTPException, match="empty reply twice"):
+        await _answer_to("", "", "never asked for")
 
 
 # ─── FixedSizeChunker / DenseRetriever ────────────────────────────────────────
