@@ -77,6 +77,18 @@ async function agentStream(path, payload, onEvent, signal) {
 export const getHistory = (projectId, sessionId = 'default') =>
   request('GET', `/projects/${projectId}/history?session_id=${encodeURIComponent(sessionId)}`);
 
+// "Check sources" under a reply. Only offered when a model for it is set up.
+export const getSourceCheck = () => request('GET', '/source-check');
+
+// Does each claim of a reply follow from the passages it was written from?
+// `earlier` is the conversation before it. → { checked, reason, claims }
+export const checkSources = (projectId, answer, citations, earlier) =>
+  request('POST', `/projects/${projectId}/source-check`, {
+    answer,
+    citations,
+    earlier: earlier.map(({ role, content }) => ({ role, content })),
+  });
+
 export const memorySearch = (projectId, q, k = 5) =>
   request('GET', `/memory/search?project_id=${encodeURIComponent(projectId)}&q=${encodeURIComponent(q)}&k=${k}`);
 

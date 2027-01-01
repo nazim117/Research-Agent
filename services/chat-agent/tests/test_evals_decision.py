@@ -8,6 +8,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
+import source_check
 from evals import judge as judge_mod
 from evals import metrics
 from evals.judge import DecisionScorer, JudgeSettings, load_judge, retry_wait
@@ -261,7 +262,7 @@ async def test_rejudge_shows_the_judge_the_source_labels():
 def test_judge_prompts_leave_room_for_long_answers():
     # A cap of 8 dropped q07's false 9th claim once, passing a bad answer.
     assert metrics.MAX_CLAIMS >= 15
-    for prompt in (metrics._JUDGE_SYSTEM, metrics._CLAIMS_SYSTEM):
+    for prompt in (metrics._JUDGE_SYSTEM, source_check._CLAIMS_SYSTEM):
         assert f"at most {metrics.MAX_CLAIMS}" in prompt and "at most 8" not in prompt
 
 

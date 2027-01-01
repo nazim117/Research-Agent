@@ -8,6 +8,7 @@ import {
   IconNotion,
 } from './icons.jsx';
 import SetupWizard, { STATUS_KEY as WIZARD_STATUS_KEY } from './wizard/SetupWizard.jsx';
+import SourceCheck from './SourceCheck.jsx';
 import SettingsPage from './settings/SettingsPage.jsx';
 
 // ─── Toast ────────────────────────────────────────────────────────────────
@@ -643,7 +644,14 @@ function ChatPane({ projectId }) {
   // The AbortController of the answer being worked on, if any.
   const [running, setRunning] = useState(null);
   const [openCitation, setOpenCitation] = useState(null);
+  const [canCheckSources, setCanCheckSources] = useState(false);
   const bottomRef = useRef(null);
+
+  useEffect(() => {
+    api.getSourceCheck()
+      .then(({ enabled }) => setCanCheckSources(enabled))
+      .catch(() => setCanCheckSources(false));
+  }, [projectId]);
 
   useEffect(() => {
     if (!projectId) { setMessages([]); return; }
@@ -743,6 +751,15 @@ function ChatPane({ projectId }) {
               )}
               {m.citations?.length > 0 && (
                 <CitationList citations={m.citations} onOpen={setOpenCitation} />
+              )}
+              {canCheckSources && m.citations?.length > 0 && (
+                <SourceCheck
+                  key={m.content}       // another answer in this place starts unchecked
+                  projectId={projectId}
+                  answer={m.content}
+                  citations={m.citations}
+                  earlier={messages.slice(Math.max(0, i - 6), i)}
+                />
               )}
             </div>
           </div>

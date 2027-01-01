@@ -45,6 +45,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from config import Settings, settings
 from evals import metrics
 from llm import LLMResult, TokenUsage
+from source_check import claim_questions, excerpts_text, list_claims, ollama_request
 
 PROVIDERS = ("ollama", "openai_compatible", "gemini_decision", "ollama_decision")
 DECISION_PROVIDERS = ("gemini_decision", "ollama_decision")
@@ -201,14 +202,6 @@ def load_judge(js: JudgeSettings | None = None, claims_llm=None, prefix: str = "
 
 # ─── Decision models ──────────────────────────────────────────────────────────
 
-_CLAIM_CRITERIA = {
-    "true_description": "The excerpts state the claim or directly imply it.",
-    "false_description": (
-        "The excerpts do not contain the claim, or contradict it. A claim that may be "
-        "true in the real world but is not in the excerpts counts as false."
-    ),
-}
-
 
 class DecisionScorer:
     """Claims listed by a chat LLM; each one checked by a decision model.
@@ -228,23 +221,16 @@ class DecisionScorer:
         """claims: the answer's claims if they are already listed (rejudge has them)."""
         claims_usage, error = None, ""
         if claims is None:
-            claims, claims_usage, error = await metrics.list_claims(self.claims_llm, answer)
+            claims, claims_usage, error = await list_claims(self.claims_llm, answer)
         if claims is None:
             return metrics.Faithfulness(None, 0, 0, [], TokenUsage(), error=f"listing claims: {error}",
                                         claims_usage=claims_usage)
         if not claims:
             # Same rule as the chat judge: asserting nothing is faithful.
             return metrics.Faithfulness(1.0, 0, 0, [], TokenUsage(), claims_usage=claims_usage)
-        questions = {
-            f"c{i}": {
-                "type": "noul",
-                "instructions": f"Is this claim supported by the EXCERPTS?\nCLAIM: {claim}",
-                "criteria": _CLAIM_CRITERIA,
-            }
-            for i, claim in enumerate(claims)
-        }
+        questions = claim_questions(claims)
         try:
-            answers, usage = await self.decide(f"EXCERPTS:\n{metrics.number_excerpts(context)}", questions)
+            answers, usage = await self.decide(excerpts_text(context), questions)
         except HTTPException as exc:
             return metrics.Faithfulness(None, 0, 0, [], TokenUsage(),
                                         error=f"LLM error {exc.status_code}: {exc.detail}",
@@ -324,14 +310,7 @@ def _ollama_decide(js: JudgeSettings):
     base = (js.base_url or settings.ollama_base_url).rstrip("/")
 
     async def decide(input_text: str, questions: dict) -> tuple[dict, TokenUsage]:
-        # The same questions as Gemini's, with the two descriptions named
-        # "true" and "false".
-        asked = {
-            key: {**q, "criteria": {"true": q["criteria"]["true_description"],
-                                    "false": q["criteria"]["false_description"]}}
-            for key, q in questions.items()
-        }
-        body = await _post(f"{base}/v1/systemone", {"model": js.model, "state": input_text, "questions": asked},
+        body = await _post(f"{base}/v1/systemone", ollama_request(js.model, input_text, questions),
                            {}, js.timeout_s, f"judge ollama:{js.model}", js.max_retries)
         answers = body.get("answers") or {}
         if missing := set(questions) - set(answers):

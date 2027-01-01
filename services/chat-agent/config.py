@@ -107,6 +107,12 @@ class Settings(BaseSettings):
     # Default port is 11434; override with OLLAMA_BASE_URL if running elsewhere.
     ollama_base_url: str = "http://localhost:11434"
 
+    # "Check sources" under an answer (see source_check.py): the decision model,
+    # served by Ollama, that checks the answer's claims against its sources,
+    # e.g. "nimble:9b-q4_K_M".  Empty = the dashboard doesn't offer the check.
+    source_check_model: str = ""
+    source_check_timeout_s: float = 120.0    # the first check also loads the model
+
     # Embeddings — served by the bundled Text Embeddings Inference (TEI) container
     # (see docker-compose.yml's "embeddings" service), not Ollama. The model it
     # serves (BAAI/bge-base-en-v1.5, 768-dim) is fixed by that service's

@@ -27,6 +27,7 @@ from fastapi import HTTPException
 
 from evals.dataset import ExpectedPassage, normalize
 from llm import LLMResult, TokenUsage
+from source_check import CUT_NOTE, MAX_CLAIMS, add_usage, number_excerpts
 
 # A chunk counts as "containing" a passage when it shares a contiguous run of
 # text with it at least this long, as a fraction of the SHORTER of the two.
@@ -136,21 +137,7 @@ def cost_usd(usage: TokenUsage, input_per_million: float, output_per_million: fl
     ) / 1_000_000
 
 
-def add_usage(a: TokenUsage, b: TokenUsage) -> TokenUsage:
-    return TokenUsage(
-        prompt_tokens=a.prompt_tokens + b.prompt_tokens,
-        completion_tokens=a.completion_tokens + b.completion_tokens,
-        total_tokens=a.total_tokens + b.total_tokens,
-    )
-
-
 # ─── Faithfulness (LLM as judge) ──────────────────────────────────────────────
-
-# How many claims a judge may list per answer.  Too low and a long answer's
-# claims don't all fit: the judge drops some, and if a dropped one is the
-# false one, a bad answer passes by luck (q07 has ~9 claims and was passed
-# once under a cap of 8).  The cap only exists to stop a runaway reply.
-MAX_CLAIMS = 15
 
 _JUDGE_SYSTEM = (
     "You check whether an answer is supported by a set of source excerpts. "
@@ -163,16 +150,6 @@ _JUDGE_SYSTEM = (
     '{"claims": [{"claim": "<short claim>", "supported": true}]}\n'
     'If the answer makes no factual claims, reply {"claims": []}.'
 )
-
-
-# Added to a parse error when the reply hit the output-token cap: the JSON
-# was cut off mid-way, so the fix is a higher limit, not a different prompt.
-_CUT_NOTE = " (reply cut off by the output-token limit: raise JUDGE_MAX_TOKENS or LLM_MAX_TOKENS)"
-
-
-def number_excerpts(context_texts: Sequence[str]) -> str:
-    """The excerpts as every judge sees them: "[1] text", blank-line separated."""
-    return "\n\n".join(f"[{i + 1}] {t}" for i, t in enumerate(context_texts)) or "(none)"
 
 
 def labeled_excerpts(row: dict, top_k: int | None = None) -> list[str]:
@@ -276,7 +253,7 @@ async def judge_faithfulness(
             claims = parse_judge_reply(result.text)
             break
         except (ValueError, json.JSONDecodeError) as exc:
-            error = f"{exc}: {result.text[:200]!r}" + _CUT_NOTE * result.truncated
+            error = f"{exc}: {result.text[:200]!r}" + CUT_NOTE * result.truncated
     else:
         return Faithfulness(None, 0, 0, [], usage, error=error)
 
@@ -284,54 +261,6 @@ async def judge_faithfulness(
     total = len(claims)
     score = supported / total if total else 1.0
     return Faithfulness(score, supported, total, claims, usage)
-
-
-_CLAIMS_SYSTEM = (
-    "Split the ANSWER into its individual factual claims. Ignore citation markers "
-    "like [1]. A statement that the documents do not contain the answer is not a "
-    "factual claim; leave it out. Each claim must stand on its own (name the thing "
-    f"it is about). List every claim, at most {MAX_CLAIMS}, each under 20 words. Do not judge them.\n\n"
-    "Reply with JSON only, no other text, in exactly this shape:\n"
-    '{"claims": ["<claim>", "<claim>"]}\n'
-    'If the answer makes no factual claims, reply {"claims": []}.'
-)
-
-
-async def list_claims(
-    llm: Callable[[list[dict]], Awaitable[LLMResult]],
-    answer: str,
-    attempts: int = 2,
-) -> tuple[list[str] | None, TokenUsage, str]:
-    """Only the first half of the faithfulness check: the answer's claims.
-
-    For judges that can't write text (decision models): a chat LLM lists the
-    claims, the decision model checks each one.  Returns (claims, usage,
-    error); claims is None when no usable reply came back.
-    """
-    messages = [
-        {"role": "system", "content": _CLAIMS_SYSTEM},
-        {"role": "user", "content": f"ANSWER:\n{answer}"},
-    ]
-    usage = TokenUsage()
-    error = ""
-    for _ in range(attempts):
-        try:
-            result = await llm(messages)
-        except HTTPException as exc:
-            error = f"LLM error {exc.status_code}: {exc.detail}"
-            continue
-        usage = add_usage(usage, result.usage)
-        try:
-            match = re.search(r"\{.*\}", result.text, re.DOTALL)
-            if not match:
-                raise ValueError("no JSON object in reply")
-            claims = json.loads(match.group(0)).get("claims")
-            if not isinstance(claims, list):
-                raise ValueError("reply has no 'claims' list")  # noqa: TRY004
-            return [str(c).strip() for c in claims if str(c).strip()], usage, ""
-        except (ValueError, json.JSONDecodeError) as exc:
-            error = f"{exc}: {result.text[:200]!r}" + _CUT_NOTE * result.truncated
-    return None, usage, error
 
 
 # ─── Code checks (deterministic: no LLM, same result every time) ──────────────
@@ -515,7 +444,7 @@ async def judge_behavior(
             passed, reason = parse_behavior_reply(result.text)
             return Behavior(passed, reason, usage)
         except (ValueError, json.JSONDecodeError) as exc:
-            error = f"{exc}: {result.text[:200]!r}" + _CUT_NOTE * result.truncated
+            error = f"{exc}: {result.text[:200]!r}" + CUT_NOTE * result.truncated
     return Behavior(None, "", usage, error=error)
 
 
@@ -597,5 +526,5 @@ async def judge_correctness(
             verdict, reason = parse_correctness_reply(result.text)
             return Correctness(verdict, reason, usage)
         except (ValueError, json.JSONDecodeError) as exc:
-            error = f"{exc}: {result.text[:200]!r}" + _CUT_NOTE * result.truncated
+            error = f"{exc}: {result.text[:200]!r}" + CUT_NOTE * result.truncated
     return Correctness(None, "", usage, error=error)
