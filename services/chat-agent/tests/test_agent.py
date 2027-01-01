@@ -12,9 +12,8 @@ from fastapi import HTTPException
 
 import agent
 import chat_pipeline
-import llm as llm_module
 from agent import AgentLimits, Source, Tool, ToolError, parse_action, run_agent
-from llm import LLMResult, TokenUsage
+from llm import LLMResult, TokenUsage, _agent_reply
 from rag import Chunk
 from web_tools import WebToolError
 
@@ -299,7 +298,7 @@ async def test_the_llm_is_told_which_json_fits_each_step():
     seen = []
 
     async def llm(messages):
-        wanted = llm_module._agent_reply.get()
+        wanted = _agent_reply.get()
         seen.append(wanted and wanted.schema)
         return LLMResult(json.dumps(tool_call("again")))
     await run_agent(QUESTION, [search()], llm, AgentLimits(max_steps=2))
@@ -308,7 +307,7 @@ async def test_the_llm_is_told_which_json_fits_each_step():
     assert last_step["required"] == ["thought", "answer"], "no more tools"
     assert last_step["properties"]["answer"] == {"type": "string"}
     assert rescue is None, "the rescue answer is plain text"
-    assert llm_module._agent_reply.get() is None, "nothing after the loop is limited"
+    assert _agent_reply.get() is None, "nothing after the loop is limited"
 
 
 @pytest.mark.parametrize("value, shown", [
