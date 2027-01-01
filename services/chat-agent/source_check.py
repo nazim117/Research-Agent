@@ -27,6 +27,7 @@ from fastapi import HTTPException
 
 from config import settings
 from llm import LLMResult, TokenUsage
+from weekdays import with_weekdays
 
 logger = logging.getLogger(__name__)
 
@@ -101,8 +102,9 @@ def add_usage(a: TokenUsage, b: TokenUsage) -> TokenUsage:
 
 
 def number_excerpts(context_texts: Sequence[str]) -> str:
-    """The excerpts as every judge sees them: "[1] text", blank-line separated."""
-    return "\n\n".join(f"[{i + 1}] {t}" for i, t in enumerate(context_texts)) or "(none)"
+    """The excerpts as every judge sees them: "[1] text", blank-line separated,
+    with the weekdays that the answering model was given too."""
+    return "\n\n".join(f"[{i + 1}] {with_weekdays(t)}" for i, t in enumerate(context_texts)) or "(none)"
 
 
 async def list_claims(llm: ChatLLM, answer: str, attempts: int = 2) -> tuple[list[str] | None, TokenUsage, str]:

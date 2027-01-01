@@ -62,6 +62,7 @@ from fastapi import HTTPException
 from llm import LLMResult, TokenUsage
 from web_pages import UrlAllowlist, page_text, split_passages
 from web_tools import WebToolError, dated_title
+from weekdays import with_weekdays
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -403,6 +404,17 @@ def tool_instructions(tools: list[Tool]) -> str:
     )
 
 
+# Two rules that /chat and the agent share.  Small models skip a warning they
+# have read, and answer for one product or event when the question fits two.
+READ_ALL = (
+    "{a}. Before you answer, check every passage for a warning or an exception that "
+    "applies to the user's case, such as their version or date.  If there is one, "
+    "begin your answer with it.\n"
+    "{b}. If the question fits more than one thing in the sources (two products, two "
+    "events), answer for each of them and say which is which.\n"
+)
+
+
 def system_prompt(tools: list[Tool], max_steps: int) -> str:
     newest = (
         "5. For anything that changes over time, such as the latest version, compare "
@@ -438,7 +450,8 @@ def system_prompt(tools: list[Tool], max_steps: int) -> str:
         "   before you go into detail on any of them.  A short answer on every part "
         "   is better than a full answer on one.\n"
         f"{newest}\n"
-        f"6. You have at most {max_steps} steps in total, so answer as soon as "
+        f"{READ_ALL.format(a=6, b=7)}"
+        f"8. You have at most {max_steps} steps in total, so answer as soon as "
         "   you have enough."
     )
 
@@ -876,7 +889,7 @@ class _Numbers:
                 lines.append(f"[{ref}] (already shown above)")
             else:
                 self._shown.add(ref)
-                lines.append(f"[{ref}] source: {s.source} (chunk {s.chunk_index})\n{s.text}")
+                lines.append(f"[{ref}] source: {s.source} (chunk {s.chunk_index})\n{with_weekdays(s.text)}")
             if s.note:
                 lines.append(s.note)
         return f"{tool_name} results:\n\n" + "\n\n".join(lines)

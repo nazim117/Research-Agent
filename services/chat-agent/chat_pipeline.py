@@ -39,6 +39,7 @@ from llm import LLMResult
 from rag import Chunk, Retriever
 from web_pages import UrlAllowlist
 from web_tools import WebToolError, dated_title
+from weekdays import with_weekdays
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -211,10 +212,11 @@ _SOURCES_ONLY = (
     "could not find in them, and stop there.  Do not add general knowledge, guesses, "
     "suggestions, options, or places to look.\n"
     "3. If they answer only a part, answer that part and say which part is missing.\n"
-    "4. Cite the passages you use by number, e.g. [1].  Numbers in earlier messages "
+    f"{agent.READ_ALL.format(a=4, b=5)}"
+    "6. Cite the passages you use by number, e.g. [1].  Numbers in earlier messages "
     "belong to earlier answers, so do not copy them.  Something you said earlier "
     "without a number is not a source.\n"
-    "5. A greeting, thanks, or a request about the conversation itself (repeat, "
+    "7. A greeting, thanks, or a request about the conversation itself (repeat, "
     "shorten or translate something) needs no sources: just respond."
 )
 
@@ -330,7 +332,7 @@ def build_prompt(message: str, session_id: str, ctx: ChatContext, instructions: 
         # Number each chunk so the model can cite precisely (e.g. "[1]") rather
         # than copying the full source label — shorter and less error-prone.
         doc_lines = "\n\n".join(
-            f"[{i + 1}] source: {c.source} (chunk {c.chunk_index})\n{c.text}"
+            f"[{i + 1}] source: {c.source} (chunk {c.chunk_index})\n{with_weekdays(c.text)}"
             for i, c in enumerate(relevant_chunks)
         )
         messages.append(
@@ -374,7 +376,7 @@ def build_prompt(message: str, session_id: str, ctx: ChatContext, instructions: 
     # Inject web search results, if the user asked for them.
     if web_results:
         web_lines = "\n\n".join(
-            f"[{len(relevant_chunks) + i + 1}] {dated_title(r)} — {r['url']}\n{r['snippet']}"
+            f"[{len(relevant_chunks) + i + 1}] {dated_title(r)} — {r['url']}\n{with_weekdays(r['snippet'])}"
             for i, r in enumerate(web_results)
         )
         messages.append(
