@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     # 4,096 on a graphics card under 24 GB, which a search or two fills.  More
     # takes more memory, and what doesn't fit on the card runs slowly on the CPU.
     # 0 = Ollama's default.
-    ollama_num_ctx: int = 16384
+    ollama_num_ctx: int = 8192
 
     # OpenAI-compatible backend (GitHub Models, DeepSeek, OpenAI, etc.)
     # All three must be set when LLM_PROVIDER=openai_compatible.
