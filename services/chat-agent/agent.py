@@ -525,7 +525,7 @@ def _dsml_action(text: str) -> dict | None:
             try:
                 args[name] = json.loads(value)
             except json.JSONDecodeError:
-                pass
+                pass     # not JSON after all: keep the text
     inside = args.get("args")
     return {"tool": call[1], "args": inside if isinstance(inside, dict) else args}
 
