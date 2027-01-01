@@ -12,7 +12,6 @@ from httpx import ASGITransport
 import main
 import source_check
 from llm import LLMResult, TokenUsage
-from source_check import CheckFailed, check_answer
 
 REAL_CLIENT = httpx.AsyncClient
 PASSAGES = [("notes.md", "The port is 8090.")]
@@ -46,7 +45,7 @@ def _answer(body, chance):
 
 async def test_each_claim_gets_its_own_verdict(ollama):
     ollama.reply = lambda body: _answer(body, lambda q: 0.9 if "8090" in q else 0.2)
-    r = await check_answer("…", PASSAGES, [], _llm("port is 8090", "it runs on Windows"))
+    r = await source_check.check_answer("…", PASSAGES, [], _llm("port is 8090", "it runs on Windows"))
     assert [(c.claim, c.found) for c in r.claims] == [("port is 8090", True), ("it runs on Windows", False)]
     body = ollama.asked[0]
     assert body["model"] == "nimble" and "source: notes.md\nThe port is 8090." in body["state"]
@@ -56,7 +55,7 @@ async def test_each_claim_gets_its_own_verdict(ollama):
 async def test_the_conversation_is_shown_but_an_old_answer_is_no_source(ollama):
     earlier = [{"role": "user", "content": f"old {i}"} for i in range(9)]
     earlier += [{"role": "assistant", "content": "It was 150,000."}, {"role": "user", "content": "I use Linux."}]
-    await check_answer("…", PASSAGES, earlier, _llm("x"))
+    await source_check.check_answer("…", PASSAGES, earlier, _llm("x"))
     state = ollama.asked[0]["state"]
     assert "said by the user in this conversation\nI use Linux." in state
     assert "not that it is true\nIt was 150,000." in state
@@ -67,11 +66,11 @@ async def test_too_long_is_split_then_given_up(ollama):
     too_long = httpx.Response(400, json={"error": "Context size has been exceeded."})
     ollama.reply = lambda b: too_long if len(b["questions"]) > 2 else _answer(
         b, lambda q: 0.9 if q.endswith("c") else 0.1)
-    r = await check_answer("…", PASSAGES, [], _llm("a", "b", "c", "d", "e"))
+    r = await source_check.check_answer("…", PASSAGES, [], _llm("a", "b", "c", "d", "e"))
     assert [(c.claim, c.found) for c in r.claims] == [(x, x == "c") for x in "abcde"]   # order kept
     ollama.reply = lambda b: too_long
-    with pytest.raises(CheckFailed, match="too long"):
-        await check_answer("…", PASSAGES, [], _llm("a", "b"))
+    with pytest.raises(source_check.CheckFailed, match="too long"):
+        await source_check.check_answer("…", PASSAGES, [], _llm("a", "b"))
 
 
 @pytest.mark.parametrize(("response", "message"), [
@@ -87,14 +86,14 @@ async def test_what_the_user_reads_when_it_fails(ollama, response, message):
             raise response
         return response
     ollama.reply = reply
-    with pytest.raises(CheckFailed, match=message):
-        await check_answer("…", PASSAGES, [], _llm("a"))
+    with pytest.raises(source_check.CheckFailed, match=message):
+        await source_check.check_answer("…", PASSAGES, [], _llm("a"))
 
 
 async def test_no_claims_needs_no_judge_and_no_list_is_a_failure(ollama):
-    assert (await check_answer("I couldn't find it.", PASSAGES, [], _llm())).claims == []
-    with pytest.raises(CheckFailed, match="list the answer's claims"):
-        await check_answer("…", PASSAGES, [], AsyncMock(side_effect=HTTPException(502, "down")))
+    assert (await source_check.check_answer("I couldn't find it.", PASSAGES, [], _llm())).claims == []
+    with pytest.raises(source_check.CheckFailed, match="list the answer's claims"):
+        await source_check.check_answer("…", PASSAGES, [], AsyncMock(side_effect=HTTPException(502, "down")))
     assert ollama.asked == []
 
 
