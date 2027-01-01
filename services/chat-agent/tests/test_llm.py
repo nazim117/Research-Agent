@@ -67,6 +67,33 @@ async def test_ollama_502_on_non_200():
     assert exc.value.status_code == 502
 
 
+async def _ask_ollama(response: MagicMock) -> tuple:
+    """(what _chat_ollama returned, the request it sent)"""
+    with patch("llm.httpx.AsyncClient") as client_cls, patch.object(llm_module.settings, "ollama_num_ctx", 16384):
+        post = client_cls.return_value.__aenter__.return_value.post = AsyncMock(return_value=response)
+        result = await llm_module._chat_ollama(MESSAGES)
+    return result, post.call_args.kwargs["json"]
+
+
+async def test_ollama_never_drops_messages_silently():
+    _, sent = await _ask_ollama(_ollama_ok("hi"))
+    assert sent["options"] == {"num_ctx": 16384}
+    assert sent["truncate"] is False and sent["shift"] is False
+
+
+async def test_ollama_says_when_the_prompt_is_too_long():
+    with pytest.raises(HTTPException, match="OLLAMA_NUM_CTX"):
+        await _ask_ollama(_mock_response(400, {"error": "the prompt is longer than the context length"}))
+
+
+async def test_ollama_reports_a_cut_off_reply():
+    cut = {"message": {"content": "half an ans"}, "done_reason": "length"}
+    (reply, _, truncated), _ = await _ask_ollama(_mock_response(200, cut))
+    assert (reply, truncated) == ("half an ans", True)
+    with pytest.raises(HTTPException, match="OLLAMA_NUM_CTX"):
+        await _ask_ollama(_mock_response(200, {**cut, "message": {"content": ""}}))
+
+
 @pytest.mark.asyncio
 async def test_ollama_uses_configured_timeout():
     with patch("llm.httpx.AsyncClient") as client_cls, patch("llm.settings") as s:
@@ -226,8 +253,8 @@ async def test_chat_with_usage_carries_truncated_flag():
 
 @pytest.mark.asyncio
 async def test_dispatcher_routes_ollama():
-    # _chat_ollama returns (reply, usage) — mock must match.
-    with patch("llm._chat_ollama", new_callable=AsyncMock, return_value=("ollama-reply", {})) as mock_fn, patch("llm.settings") as s:
+    # _chat_ollama returns (reply, usage, truncated) — mock must match.
+    with patch("llm._chat_ollama", new_callable=AsyncMock, return_value=("ollama-reply", {}, False)) as mock_fn, patch("llm.settings") as s:
         s.llm_provider = "ollama"
         result = await chat(MESSAGES)
     mock_fn.assert_called_once_with(MESSAGES)
@@ -260,7 +287,7 @@ async def test_dispatcher_unknown_provider_raises_500():
 async def test_chat_with_usage_returns_text_and_usage_ollama():
     usage = {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
     with (
-        patch("llm._chat_ollama", new_callable=AsyncMock, return_value=("hi", usage)),
+        patch("llm._chat_ollama", new_callable=AsyncMock, return_value=("hi", usage, False)),
         patch("llm.settings") as s,
     ):
         s.llm_provider = "ollama"
@@ -284,7 +311,7 @@ async def test_chat_with_usage_returns_text_and_usage_openai_compatible():
 @pytest.mark.asyncio
 async def test_chat_with_usage_tolerates_missing_usage_fields():
     with (
-        patch("llm._chat_ollama", new_callable=AsyncMock, return_value=("hi", {})),
+        patch("llm._chat_ollama", new_callable=AsyncMock, return_value=("hi", {}, False)),
         patch("llm.settings") as s,
     ):
         s.llm_provider = "ollama"

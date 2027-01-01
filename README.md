@@ -230,6 +230,7 @@ hand-editing `.env` — see [Quick Start](#quick-start).
 | `LLM_PROVIDER` | `ollama` | `ollama` or `openai_compatible` |
 | `OLLAMA_CHAT_MODEL` | `llama3` | Ollama chat model (only used when `LLM_PROVIDER=ollama`) |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama server URL |
+| `OLLAMA_NUM_CTX` | `16384` | Tokens the Ollama chat model can read and write in one call; what doesn't fit gives an error |
 | `OPENAI_BASE_URL` | empty | Base URL for the OpenAI-compatible chat backend (OpenAI, Claude via Anthropic's OpenAI-compatible endpoint, Grok, Groq, DeepSeek, or any other OpenAI-compatible API) |
 | `OPENAI_API_KEY` | empty | API key for the OpenAI-compatible chat backend |
 | `OPENAI_MODEL` | empty | Model name for the OpenAI-compatible chat backend |

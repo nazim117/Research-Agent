@@ -54,8 +54,8 @@ class LLMResult:
 
 # ─── Backend implementations ──────────────────────────────────────────────────
 
-async def _chat_ollama(messages: list[dict]) -> tuple[str, dict]:
-    """Call Ollama /api/chat and return (reply_text, usage_dict).
+async def _chat_ollama(messages: list[dict]) -> tuple[str, dict, bool]:
+    """Call Ollama /api/chat and return (reply_text, usage_dict, truncated).
 
     Ollama returns token counts as prompt_eval_count / eval_count.
     We normalise these to the OpenAI field names so callers see a uniform shape.
@@ -64,7 +64,14 @@ async def _chat_ollama(messages: list[dict]) -> tuple[str, dict]:
         "model": settings.ollama_chat_model,
         "messages": messages,
         "stream": False,
+        # By default Ollama drops the oldest messages without a word when they
+        # don't fit, so an agent loop would lose the question and the first
+        # search results.  An error is better.
+        "truncate": False,
+        "shift": False,
     }
+    if settings.ollama_num_ctx:
+        payload["options"] = {"num_ctx": settings.ollama_num_ctx}
     try:
         async with httpx.AsyncClient(timeout=settings.llm_timeout_s) as client:
             r = await client.post(f"{settings.ollama_base_url}/api/chat", json=payload)
@@ -78,6 +85,13 @@ async def _chat_ollama(messages: list[dict]) -> tuple[str, dict]:
         raise HTTPException(
             502, f"Cannot reach Ollama at {settings.ollama_base_url}: {exc}"
         ) from exc
+    if r.status_code != 200 and "context" in r.text.lower():
+        # "the prompt is longer than the context length", "Context size has been exceeded"
+        raise HTTPException(
+            502,
+            f"The conversation and its sources are too long for {settings.ollama_chat_model}. "
+            f"Raise OLLAMA_NUM_CTX (now {settings.ollama_num_ctx}), which takes more memory.",
+        )
     if r.status_code != 200:
         raise HTTPException(502, f"Ollama returned {r.status_code}: {r.text}")
 
@@ -92,7 +106,14 @@ async def _chat_ollama(messages: list[dict]) -> tuple[str, dict]:
         "completion_tokens": body.get("eval_count", 0),
         "total_tokens": body.get("prompt_eval_count", 0) + body.get("eval_count", 0),
     }
-    return reply, usage
+    truncated = body.get("done_reason") == "length"
+    if truncated and not reply:
+        raise HTTPException(
+            502,
+            f"{settings.ollama_chat_model} ran out of context before writing a reply. "
+            f"Raise OLLAMA_NUM_CTX (now {settings.ollama_num_ctx}), which takes more memory.",
+        )
+    return reply, usage, truncated
 
 
 async def _chat_openai_compatible(messages: list[dict]) -> tuple[str, dict, bool]:
@@ -180,10 +201,9 @@ async def chat_with_usage(messages: list[dict]) -> LLMResult:
         HTTPException(502): Backend unreachable or returned an error.
     """
     p = settings.llm_provider
-    truncated = False
 
     if p == "ollama":
-        reply, usage = await _chat_ollama(messages)
+        reply, usage, truncated = await _chat_ollama(messages)
     elif p == "openai_compatible":
         reply, usage, truncated = await _chat_openai_compatible(messages)
     else:

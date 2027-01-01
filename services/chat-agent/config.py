@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     # Ollama chat model — separate from the embedding model.
     # Must be pulled first: `ollama pull llama3`
     ollama_chat_model: str = "llama3"
+    # Tokens the model can read and write in one call.  Ollama's own default is
+    # 4,096 on a graphics card under 24 GB, which a search or two fills.  More
+    # takes more memory, and what doesn't fit on the card runs slowly on the CPU.
+    # 0 = Ollama's default.
+    ollama_num_ctx: int = 16384
 
     # OpenAI-compatible backend (GitHub Models, DeepSeek, OpenAI, etc.)
     # All three must be set when LLM_PROVIDER=openai_compatible.
