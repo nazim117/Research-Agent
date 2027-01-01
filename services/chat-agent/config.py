@@ -111,7 +111,8 @@ class Settings(BaseSettings):
     # served by Ollama, that checks the answer's claims against its sources,
     # e.g. "nimble:9b-q4_K_M".  Empty = the dashboard doesn't offer the check.
     source_check_model: str = ""
-    source_check_timeout_s: float = 120.0    # the first check also loads the model
+    # For the whole check.  The first one also loads the model (5 to 30 s).
+    source_check_timeout_s: float = 60.0
 
     # Embeddings — served by the bundled Text Embeddings Inference (TEI) container
     # (see docker-compose.yml's "embeddings" service), not Ollama. The model it

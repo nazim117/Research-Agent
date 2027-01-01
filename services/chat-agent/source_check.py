@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -184,15 +185,20 @@ async def check_answer(answer: str, passages: Sequence[tuple[str, str]], earlier
     if not claims:
         return SourceCheck()
     try:
-        in_sources = await _supported([f"source: {source}\n{text}" for source, text in passages], claims)
-        # Asked apart, and only about the rest.  In one list with the passages,
-        # an earlier wrong reply made the same false claim count as found, and
-        # made true claims it contradicts fail.
-        rest = [c for c, yes in zip(claims, in_sources, strict=True) if not yes]
-        said = [f"{m['role']}: {m['content'][:EARLIER_CHARS]}" for m in earlier[-EARLIER_MESSAGES:]]
-        in_chat = await _supported(said, rest) if rest and said else []
+        # One limit for the whole check: splitting a long answer's claims can
+        # take many requests, and someone is waiting.
+        async with asyncio.timeout(settings.source_check_timeout_s):
+            in_sources = await _supported([f"source: {source}\n{text}" for source, text in passages], claims)
+            # Asked apart, and only about the rest.  In one list with the
+            # passages, an earlier wrong reply made the same false claim count
+            # as found, and made true claims it contradicts fail.
+            rest = [c for c, yes in zip(claims, in_sources, strict=True) if not yes]
+            said = [f"{m['role']}: {m['content'][:EARLIER_CHARS]}" for m in earlier[-EARLIER_MESSAGES:]]
+            in_chat = await _supported(said, rest) if rest and said else []
     except TooLong as exc:
         raise CheckFailed("The answer and its sources are too long to check.") from exc
+    except TimeoutError as exc:
+        raise CheckFailed(f"{settings.source_check_model} took too long to answer.") from exc
     only_said = {c for c, yes in zip(rest, in_chat, strict=False) if yes}
     return SourceCheck([
         ClaimVerdict(c, "sources" if yes else "conversation" if c in only_said else "nowhere")

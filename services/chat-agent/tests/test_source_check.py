@@ -1,5 +1,6 @@
 # "Check sources": the answer's claims against what the model was given.
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -101,6 +102,20 @@ async def test_what_the_user_reads_when_it_fails(ollama, response, message):
     ollama.reply = reply
     with pytest.raises(source_check.CheckFailed, match=message):
         await source_check.check_answer("…", PASSAGES, [], _llm("a"))
+
+
+async def test_the_whole_check_has_one_time_limit(ollama, monkeypatch):
+    monkeypatch.setattr(source_check.settings, "source_check_timeout_s", 0.05)
+
+    async def slow(text, questions):
+        await asyncio.sleep(0.03)      # each request is in time, all of them are not
+        if len(questions) > 1:
+            raise source_check.TooLong
+        return {"c0": {"noul": 1.0}}
+
+    monkeypatch.setattr(source_check, "_ask_ollama", slow)
+    with pytest.raises(source_check.CheckFailed, match="too long to answer"):
+        await source_check.check_answer("…", PASSAGES, [], _llm("a", "b", "c", "d"))
 
 
 async def test_no_claims_needs_no_judge_and_no_list_is_a_failure(ollama):
