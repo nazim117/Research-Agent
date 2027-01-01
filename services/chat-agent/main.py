@@ -32,6 +32,7 @@ import os
 import secrets
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from fastapi import (
     Depends,
@@ -58,6 +59,7 @@ import deep_research
 import env_config
 import notion
 import rag
+import source_check
 import standup
 import web_tools
 from config import settings
@@ -279,6 +281,7 @@ class ResearchRequest(BaseModel):
 class ResearchStep(BaseModel):
     step: int
     thought: str
+    thinking: str = ""  # of a reasoning model; not checked against the sources
     tool: str | None
     args: dict
     observation: str
@@ -350,6 +353,29 @@ class HistoryMessageOut(BaseModel):
     content: str  # The message text.
     # Empty for user messages and for replies saved before citations were stored.
     citations: list[Citation] = []
+
+
+class EarlierMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class SourceCheckRequest(BaseModel):
+    answer: str = Field(min_length=1)
+    citations: list[Citation] = Field(min_length=1)
+    # The messages before the answer, oldest first, its question included.
+    earlier: list[EarlierMessage] = []
+
+
+class CheckedClaim(BaseModel):
+    claim: str
+    found: source_check.Found  # "nowhere" isn't the same as wrong: it may be a conclusion.
+
+
+class SourceCheckResponse(BaseModel):
+    checked: bool
+    reason: str = ""  # Why it couldn't be checked, for the user.
+    claims: list[CheckedClaim] = []
 
 
 class IngestRequest(BaseModel):
@@ -1473,6 +1499,38 @@ async def get_history(
     await _require_project(project_id)
     rows = await store.history_with_citations(project_id, session_id, limit=limit)
     return [HistoryMessageOut(**r) for r in rows]
+
+
+@app.get("/source-check")
+async def get_source_check() -> dict:
+    """Whether the dashboard should offer "Check sources" (SOURCE_CHECK_MODEL is set)."""
+    return {"enabled": bool(settings.source_check_model)}
+
+
+@app.post("/projects/{project_id}/source-check", response_model=SourceCheckResponse)
+async def post_source_check(project_id: str, req: SourceCheckRequest) -> SourceCheckResponse:
+    """Check an answer's claims against the passages it was written from.
+
+    The caller sends the answer and its citations as it got them: they hold
+    the text the model read, so nothing is looked up, and nothing is saved.
+    "Could not check" is a normal outcome (Ollama is off, the answer is too
+    long), so it is a 200 with a reason, not an error.
+    """
+    await _require_project(project_id)
+    if not settings.source_check_model:
+        return SourceCheckResponse(checked=False, reason="Set SOURCE_CHECK_MODEL to check answers.")
+    try:
+        result = await source_check.check_answer(
+            req.answer,
+            [(c.source, c.text) for c in req.citations],
+            [m.model_dump() for m in req.earlier],
+            chat_with_usage,
+        )
+    except source_check.CheckFailed as exc:
+        return SourceCheckResponse(checked=False, reason=str(exc))
+    return SourceCheckResponse(
+        checked=True, claims=[CheckedClaim(claim=c.claim, found=c.found) for c in result.claims],
+    )
 
 
 @app.get("/memory/search", response_model=list[MemoryHit])

@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     # Ollama chat model — separate from the embedding model.
     # Must be pulled first: `ollama pull llama3`
     ollama_chat_model: str = "llama3"
+    # Tokens the model can read and write in one call.  Ollama's own default is
+    # 4,096 on a graphics card under 24 GB, which a search or two fills.  More
+    # takes more memory, and what doesn't fit on the card runs slowly on the CPU.
+    # 0 = Ollama's default.
+    ollama_num_ctx: int = 8192
 
     # OpenAI-compatible backend (GitHub Models, DeepSeek, OpenAI, etc.)
     # All three must be set when LLM_PROVIDER=openai_compatible.
@@ -106,6 +111,13 @@ class Settings(BaseSettings):
     # Ollama runs on the host machine (or in its own container).
     # Default port is 11434; override with OLLAMA_BASE_URL if running elsewhere.
     ollama_base_url: str = "http://localhost:11434"
+
+    # "Check sources" under an answer (see source_check.py): the decision model,
+    # served by Ollama, that checks the answer's claims against its sources,
+    # e.g. "nimble:9b-q4_K_M".  Empty = the dashboard doesn't offer the check.
+    source_check_model: str = ""
+    # For the whole check.  The first one also loads the model (5 to 30 s).
+    source_check_timeout_s: float = 60.0
 
     # Embeddings — served by the bundled Text Embeddings Inference (TEI) container
     # (see docker-compose.yml's "embeddings" service), not Ollama. The model it

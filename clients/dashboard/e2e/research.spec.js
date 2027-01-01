@@ -63,6 +63,24 @@ test.describe('research mode', () => {
     await expect(message.getByTestId('citations')).toContainText('Sources (1)');
   });
 
+  test('shows what the model thought, only for steps that have it', async ({ page }) => {
+    const events = structuredClone(FIXTURES.researchEvents);
+    events.find(e => e.type === 'step_done').step.thinking = 'The user wants a date. I should search.';
+    await mockApi(page, { researchEvents: events });
+    await page.getByTestId('chat-research-toggle').click();
+    await page.getByTestId('chat-input').fill('When do we launch?');
+    await page.getByTestId('chat-input').press('Enter');
+
+    const message = page.getByTestId('chat-message').last();
+    await message.getByTestId('agent-trace-summary').click();
+    await expect(message.getByTestId('agent-step')).toHaveCount(2);
+    const thinking = message.getByTestId('agent-thinking');
+    await expect(thinking).toHaveCount(1);
+    await expect(thinking.locator('pre')).toBeHidden();
+    await thinking.locator('summary').click();
+    await expect(thinking.locator('pre')).toHaveText('The user wants a date. I should search.');
+  });
+
   test('a stopped run says why', async ({ page }) => {
     await mockApi(page, { researchEvents: [
       { type: 'step_start', step: 1, final: true },

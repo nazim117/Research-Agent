@@ -314,7 +314,7 @@ family's answers tends to be kinder to them (self-preference bias). Set
 app itself never reads these:
 
 ```
-JUDGE_PROVIDER=ollama            # or openai_compatible, gemini_decision; unset = the answering LLM
+JUDGE_PROVIDER=ollama            # or openai_compatible, gemini_decision, ollama_decision; unset = the answering LLM
 JUDGE_MODEL=qwen3:8b
 JUDGE_BASE_URL=                  # ollama default: OLLAMA_BASE_URL; required for openai_compatible
 JUDGE_API_KEY=                   # cloud providers only
@@ -329,6 +329,26 @@ A cloud free tier limits requests per minute, so a judged run can hit 429
 per-day quota is not retried, since waiting seconds can't fix it. After
 `run` and `rejudge`, every kind of judge error is printed once with how many
 answers it hit, so a wrong model name or a spent quota is obvious.
+
+#### Two judges: one for sources, one for the rest
+
+Faithfulness compares claims with excerpts; right or wrong compares the
+answer with the reference. The best model for one isn't the best for the
+other (see the table under "Local decision models"), so faithfulness can have
+its own judge. `JUDGE_SOURCE_*` takes the same settings as `JUDGE_*`:
+
+```
+JUDGE_SOURCE_PROVIDER=ollama_decision
+JUDGE_SOURCE_MODEL=nimble:9b-q4_K_M
+```
+
+The behavior and right-or-wrong checks stay with the `JUDGE_*` judge, or the
+answering LLM when that is unset. Without `JUDGE_SOURCE_*`, one judge does
+everything. The report names both, and `cost_judge_usd` adds them up.
+
+Answers are written one at a time, so the times in the report are what a user
+would wait, and then graded in parallel: `DEEP_RESEARCH_PARALLEL` answers at
+once (1 when the answering LLM is Ollama). A local judge takes them in turn.
 
 #### Decision models (Gemini Decision)
 
@@ -358,6 +378,60 @@ added to `cost_judge_usd`.
 The limit to know: the judge only checks the claims the listing step found.
 A claim the listing misses is never judged, so disagreements in `agreement`
 are worth reading claim by claim.
+
+#### Local decision models (Ollama)
+
+`JUDGE_PROVIDER=ollama_decision` is the same judge with a decision model on
+your own computer, through Ollama's `/v1/systemone` (Ollama 0.35 or later).
+No key, no cost:
+
+```bash
+JUDGE_PROVIDER=ollama_decision JUDGE_MODEL=nimble:9b-q4_K_M python -m evals rejudge evals/runs/A.json
+JUDGE_PROVIDER=ollama_decision JUDGE_MODEL=laya python -m evals rejudge evals/runs/A.json
+```
+
+`rejudge` reuses the claims the first judge listed, so with a decision model
+it makes no chat LLM calls, and both judges check the same claims.
+
+A question longer than the model's context becomes a judge error, because
+Ollama refuses it. Laya comes with 512 tokens, too few for most faithfulness
+checks. `num_ctx` in the request doesn't change that; a copy of the model does:
+
+```bash
+printf 'FROM laya\nPARAMETER num_ctx 8192\n' > /tmp/Modelfile && ollama create laya-8k -f /tmp/Modelfile
+```
+
+Tried on 2027-01-01 with `nimble:latest` (9B, Q8) and `laya:latest` (421M):
+
+| | sources: agrees with Nazim's 40 grades | bad caught | good rejected | right or wrong: agrees with 150 labels | not-right caught | right rejected |
+|---|---|---|---|---|---|---|
+| DeepSeek | 36 | 4 of 4 | 4 of 36 | 148 | 21 of 22 | 1 of 128 |
+| nimble | 39 | 3 of 4 | 0 of 36 | 142 | 15 of 22 | 1 of 128 |
+| nimble:9b-q4_K_M | 39 | 3 of 4 | 0 of 36 | 141 | 13 of 22 | 0 of 128 |
+| laya (8,192 tokens for sources) | 14 | 2 of 4 | 24 of 36 | 128 | 11 of 22 | 11 of 128 |
+| passing every answer | 36 | 0 of 4 | 0 of 36 | 128 | 0 of 22 | 0 of 128 |
+
+Nimble is a good candidate for faithfulness, but 4 bad answers are too few to
+be sure. Keep DeepSeek for right or wrong: nimble passed 7 of the 22 answers
+that weren't right. Laya isn't usable as a judge here. The 150 labels were made
+by Claude, not by a person. Both models were given claims DeepSeek had already
+listed; a new run still needs a chat LLM for that step.
+
+For sources, use `nimble:9b-q4_K_M` (5.6 GB). It gave the same verdict as the
+9.5 GB default on 602 of 607 claims. Of 60 claims with a number changed on
+purpose it caught 54 when asked about each alone. (Asked next to the true
+version, which is easier, it caught 58 and the default 59.) On an 8 GB card, one answer's source
+check took 1.2 s (median), against 3.4 s.
+
+Known limits:
+
+- The source judge sees the excerpts, not earlier messages, so a claim about
+  the conversation ("the previous answer said…") counts as unsupported.
+- Conclusions drawn from the excerpts are often flagged too.
+- An answer with very many claims (e18) doesn't fit in the 8,194 tokens and
+  becomes a judge error.
+- Splitting the answer into sentences instead of listing claims caught only 1
+  of the 4 bad answers. Listing them with DeepSeek takes about 1 s.
 
 The judge runs at temperature 0, so the same answer gets the same verdict.
 Run files record `judge` next to `llm`, and `compare` shows both.

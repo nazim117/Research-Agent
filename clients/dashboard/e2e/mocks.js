@@ -154,6 +154,14 @@ export async function mockApi(page, overrides = {}) {
       return respond(overrides.history ?? []);
     }
 
+    // ── Source check ─────────────────────────────────────────────────────────
+    if (method === 'GET' && path === '/source-check') {
+      return respond({ enabled: overrides.sourceCheck !== undefined });
+    }
+    if (method === 'POST' && /\/source-check$/.test(path)) {
+      return respond(overrides.sourceCheck);
+    }
+
     // ── Sources / ingest ─────────────────────────────────────────────────────
     if (method === 'GET' && /\/sources$/.test(path)) {
       return respond(overrides.sources ?? FIXTURES.sources);

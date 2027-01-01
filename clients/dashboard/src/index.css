@@ -600,6 +600,8 @@ body.pane-resizing * { user-select: none; }
   max-height: 220px; overflow-y: auto;
 }
 
+.agent-thinking-note { font-style: italic; }
+
 .agent-step-error { color: var(--amber); font-size: 11px; }
 
 /* The researchers of one step, each with steps of its own. */
@@ -833,6 +835,16 @@ dialog.passage-dialog { margin: auto; padding: 0; color: var(--text); }
   margin: 0; padding: 12px; background: var(--bg-inset);
   border-radius: var(--r); border-left: 3px solid var(--accent);
 }
+
+/* ─── Source check ────────────────────────────────────────── */
+.source-check { margin-top: 10px; font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
+.source-check-line { display: flex; align-items: flex-start; gap: 6px; line-height: 1.5; }
+.source-check-line svg { width: 13px; height: 13px; flex-shrink: 0; margin-top: 2px; }
+.source-check-line.ok svg { color: var(--green); }
+.source-check-line.missing svg { color: var(--amber); }
+.source-check-claims { margin: 6px 0; padding-left: 32px; color: var(--text); line-height: 1.6; }
+.source-check-claims + .source-check-line, .source-check-note + .source-check-line { margin-top: 8px; }
+.source-check-note { padding-left: 19px; color: var(--text-3); }
 
 /* Fingers need a bigger target than a mouse pointer. */
 @media (pointer: coarse) {

@@ -79,7 +79,10 @@ python -m evals gate evals/runs/A.json   # gates/default.toml: exit 1 if a code-
 The judge is the answering LLM unless `JUDGE_*` env vars name another
 (`evals/judge.py`; the app never reads them). `JUDGE_PROVIDER=gemini_decision`
 uses a decision model (probabilities, not text): the answering LLM lists the
-claims and the decision model checks each one. Cloud judges retry on 429/503.
+claims and the decision model checks each one; `ollama_decision` is the same
+with a local model (`/v1/systemone`), and `rejudge` reuses the listed claims.
+`JUDGE_SOURCE_*` gives faithfulness its own judge. Answers are written one at a
+time (timing) and graded in parallel (`_grade_rows`). Cloud judges retry on 429/503.
 
 Questions carry a `category` (typical / edge / adversarial) and an
 `expected_behavior`; adversarial ones carry `forbidden` strings checked by
@@ -197,13 +200,28 @@ dashboard, `remarkCitations.js` turns `[N]` into buttons and `Citations.jsx`
 renders them and the passage dialog. Answers are GFM markdown, for tables;
 `remarkTableEnd.js` keeps text right below a table out of it.
 
+### Check sources (`source_check.py`)
+
+A button under an answer, off until `SOURCE_CHECK_MODEL` names a decision model
+in Ollama (`nimble:9b-q4_K_M`). `POST /projects/{id}/source-check` gets the
+answer, its citations and the messages before it from the dashboard; the chat
+LLM lists the claims and the decision model checks each against the passages.
+What isn't there is asked again about the earlier messages alone: shown together
+with the passages, an earlier wrong reply made its own false claim pass.
+Nothing is saved. "Couldn't check" is a 200 with a `reason`. A claim that isn't
+found may still be right (a conclusion), so never call it wrong in the UI. The
+evals' `ollama_decision` judge uses the same prompts and questions from this
+module, so a change here changes what they measure: rerun them.
+
 ### The agent: `POST /research` (`agent.py`)
 
 A second answer path next to `/chat`. Instead of one retrieval and one LLM
 call, the model works in a loop: each step it replies with one JSON object,
 either `{"tool": ..., "args": {...}}` or `{"answer": ...}`. The loop runs the
 tool, sends the result back as the next message, and repeats. An exact repeat
-of a call that gave a result is refused. JSON in the
+of a call that gave a result is refused. A reasoning model's thinking
+(`LLMResult.thinking`, "" for other models) is kept in each step for the trace
+only: it is never sent back to the model, saved or used as a source. JSON in the
 reply rather than a provider's native tool calling, so it works with every
 backend `llm.py` supports. Tools: `search_documents`
 (`chat_pipeline.retrieve_documents`, the document half of `retrieve`, split
@@ -312,7 +330,7 @@ the swappable `Chunker` / `Retriever` protocols), `chat_pipeline.py` (the
 `web_pages.py` (`read_page` helpers), `connections.py` (MCP client and
 sign-in), `notion.py` (its agent tools), `llm.py` (provider
 dispatch, plus the `LLM_MAX_TOKENS` / `LLM_TIMEOUT_S` limits), `transcript.py`, `flashcards.py`,
-`document_state.py`, `briefing.py` / `standup.py` (LLM-generated summaries),
+`source_check.py`, `document_state.py`, `briefing.py` / `standup.py` (LLM-generated summaries),
 `extractors.py`, `ollama_models.py`, `env_config.py`, `health.py`.
 
 ### Web tools (`web_tools.py`, `fetch_guard.py`)

@@ -39,6 +39,7 @@ OWNED_VARS: list[EnvVarSpec] = [
     {"key": "OPENAI_MODEL", "secret": False},
     {"key": "OPENAI_PROVIDER_LABEL", "secret": False},
     {"key": "OPENAI_API_KEY", "secret": True},
+    {"key": "SOURCE_CHECK_MODEL", "secret": False},
     {"key": "SEARCH_PROVIDER", "secret": False},
     {"key": "SEARXNG_BASE_URL", "secret": False},
     {"key": "EXA_API_KEY", "secret": True},
@@ -47,9 +48,9 @@ OWNED_VARS: list[EnvVarSpec] = [
 
 OWNED_KEYS = {spec["key"] for spec in OWNED_VARS}
 
-# Vars that take effect without a restart: web_tools.py reads them from Settings
-# on every search, so users can try an engine right after saving it.
-LIVE_KEYS = {"SEARCH_PROVIDER", "SEARXNG_BASE_URL", "EXA_API_KEY", "BRAVE_SEARCH_API_KEY"}
+# Vars that take effect without a restart: web_tools.py and source_check.py read
+# them from Settings on every use, so users can try one right after saving it.
+LIVE_KEYS = {"SOURCE_CHECK_MODEL", "SEARCH_PROVIDER", "SEARXNG_BASE_URL", "EXA_API_KEY", "BRAVE_SEARCH_API_KEY"}
 
 # Values accepted for keys where anything else would break the app, for
 # LLM_PROVIDER only after a restart (see llm.py's dispatcher).

@@ -67,6 +67,33 @@ async def test_ollama_502_on_non_200():
     assert exc.value.status_code == 502
 
 
+async def _ask_ollama(response: MagicMock) -> tuple:
+    """(what _chat_ollama returned, the request it sent)"""
+    with patch("llm.httpx.AsyncClient") as client_cls, patch.object(llm_module.settings, "ollama_num_ctx", 16384):
+        post = client_cls.return_value.__aenter__.return_value.post = AsyncMock(return_value=response)
+        result = await llm_module._chat_ollama(MESSAGES)
+    return result, post.call_args.kwargs["json"]
+
+
+async def test_ollama_never_drops_messages_silently():
+    _, sent = await _ask_ollama(_ollama_ok("hi"))
+    assert sent["options"] == {"num_ctx": 16384}
+    assert sent["truncate"] is False and sent["shift"] is False
+
+
+async def test_ollama_says_when_the_prompt_is_too_long():
+    with pytest.raises(HTTPException, match="OLLAMA_NUM_CTX"):
+        await _ask_ollama(_mock_response(400, {"error": "the prompt is longer than the context length"}))
+
+
+async def test_ollama_reports_a_cut_off_reply():
+    cut = {"message": {"content": "half an ans"}, "done_reason": "length"}
+    result, _ = await _ask_ollama(_mock_response(200, cut))
+    assert (result.text, result.truncated) == ("half an ans", True)
+    with pytest.raises(HTTPException, match="OLLAMA_NUM_CTX"):
+        await _ask_ollama(_mock_response(200, {**cut, "message": {"content": ""}}))
+
+
 @pytest.mark.asyncio
 async def test_ollama_uses_configured_timeout():
     with patch("llm.httpx.AsyncClient") as client_cls, patch("llm.settings") as s:
@@ -94,9 +121,8 @@ async def test_openai_compatible_returns_content():
         s.llm_max_tokens = 8192
         s.llm_timeout_s = 120.0
         result = await llm_module._chat_openai_compatible(MESSAGES)
-    # _chat_openai_compatible returns (reply, usage, truncated).
-    assert result[0] == "hi from openai-compatible"
-    assert result[2] is False
+    assert result.text == "hi from openai-compatible"
+    assert result.truncated is False
 
 
 @pytest.mark.asyncio
@@ -194,27 +220,42 @@ async def test_openai_reasoning_ate_whole_budget_raises_clear_error():
 
 @pytest.mark.asyncio
 async def test_openai_cut_off_reply_is_returned_and_flagged():
-    (reply, _, truncated), _, _ = await _call_openai(
+    result, _, _ = await _call_openai(
         _choice_response("The answer is part", finish_reason="length")
     )
-    assert reply == "The answer is part"
-    assert truncated is True
+    assert result.text == "The answer is part"
+    assert result.truncated is True
 
 
 @pytest.mark.asyncio
 async def test_openai_reasoning_content_is_not_part_of_reply():
-    (reply, usage, truncated), _, _ = await _call_openai(
+    result, _, _ = await _call_openai(
         _choice_response("42", reasoning="6 times 7 is 42")
     )
-    assert reply == "42"
-    assert truncated is False
-    assert usage["completion_tokens"] == 50
+    assert (result.text, result.thinking) == ("42", "6 times 7 is 42")
+    assert result.truncated is False
+    assert result.usage.completion_tokens == 50
+
+
+@pytest.mark.parametrize("message, expected", [
+    ({"content": "Yes", "thinking": "Hm.\n"}, ("Yes", "Hm.")),                  # Ollama
+    ({"content": "Yes", "reasoning_content": "Hm."}, ("Yes", "Hm.")),           # DeepSeek
+    ({"content": "Yes", "reasoning": "Hm."}, ("Yes", "Hm.")),                   # Groq, OpenRouter
+    ({"content": "<think>\nHm.\n</think>\n\nYes"}, ("Yes", "Hm.")),             # left in the text
+    ({"content": "[THINK]Hm.[/THINK]Yes"}, ("Yes", "Hm.")),                     # Mistral
+    ({"content": "<think>cut off while thin"}, ("", "cut off while thin")),
+    ({"content": "Yes"}, ("Yes", "")),                                          # doesn't think
+    ({"content": "Yes", "reasoning_content": None}, ("Yes", "")),
+    ({"content": "Write <think> first."}, ("Write <think> first.", "")),
+])
+def test_thinking_is_kept_apart_from_the_reply(message, expected):
+    assert llm_module._split_thinking(message) == expected
 
 
 @pytest.mark.asyncio
 async def test_chat_with_usage_carries_truncated_flag():
     with (
-        patch("llm._chat_openai_compatible", new_callable=AsyncMock, return_value=("cut", {}, True)),
+        patch("llm._chat_openai_compatible", new_callable=AsyncMock, return_value=LLMResult("cut", truncated=True)),
         patch("llm.settings") as s,
     ):
         s.llm_provider = "openai_compatible"
@@ -226,8 +267,7 @@ async def test_chat_with_usage_carries_truncated_flag():
 
 @pytest.mark.asyncio
 async def test_dispatcher_routes_ollama():
-    # _chat_ollama returns (reply, usage) — mock must match.
-    with patch("llm._chat_ollama", new_callable=AsyncMock, return_value=("ollama-reply", {})) as mock_fn, patch("llm.settings") as s:
+    with patch("llm._chat_ollama", new_callable=AsyncMock, return_value=LLMResult("ollama-reply")) as mock_fn, patch("llm.settings") as s:
         s.llm_provider = "ollama"
         result = await chat(MESSAGES)
     mock_fn.assert_called_once_with(MESSAGES)
@@ -236,8 +276,7 @@ async def test_dispatcher_routes_ollama():
 
 @pytest.mark.asyncio
 async def test_dispatcher_routes_openai_compatible():
-    # _chat_openai_compatible returns (reply, usage, truncated) — mock must match.
-    with patch("llm._chat_openai_compatible", new_callable=AsyncMock, return_value=("cloud-reply", {}, False)) as mock_fn, patch("llm.settings") as s:
+    with patch("llm._chat_openai_compatible", new_callable=AsyncMock, return_value=LLMResult("cloud-reply")) as mock_fn, patch("llm.settings") as s:
         s.llm_provider = "openai_compatible"
         result = await chat(MESSAGES)
     mock_fn.assert_called_once_with(MESSAGES)
@@ -260,7 +299,7 @@ async def test_dispatcher_unknown_provider_raises_500():
 async def test_chat_with_usage_returns_text_and_usage_ollama():
     usage = {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
     with (
-        patch("llm._chat_ollama", new_callable=AsyncMock, return_value=("hi", usage)),
+        patch("llm._chat_ollama", new_callable=AsyncMock, return_value=LLMResult("hi", TokenUsage.from_dict(usage))),
         patch("llm.settings") as s,
     ):
         s.llm_provider = "ollama"
@@ -272,7 +311,7 @@ async def test_chat_with_usage_returns_text_and_usage_ollama():
 async def test_chat_with_usage_returns_text_and_usage_openai_compatible():
     usage = {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}
     with (
-        patch("llm._chat_openai_compatible", new_callable=AsyncMock, return_value=("yo", usage, False)),
+        patch("llm._chat_openai_compatible", new_callable=AsyncMock, return_value=LLMResult("yo", TokenUsage.from_dict(usage))),
         patch("llm.settings") as s,
     ):
         s.llm_provider = "openai_compatible"
@@ -284,7 +323,7 @@ async def test_chat_with_usage_returns_text_and_usage_openai_compatible():
 @pytest.mark.asyncio
 async def test_chat_with_usage_tolerates_missing_usage_fields():
     with (
-        patch("llm._chat_ollama", new_callable=AsyncMock, return_value=("hi", {})),
+        patch("llm._chat_ollama", new_callable=AsyncMock, return_value=LLMResult("hi")),
         patch("llm.settings") as s,
     ):
         s.llm_provider = "ollama"

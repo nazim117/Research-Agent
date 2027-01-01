@@ -362,7 +362,8 @@ class Delegated:
 @dataclass
 class AgentStep:
     step: int
-    thought: str = ""
+    thought: str = ""                # the model's own short note in its reply
+    thinking: str = ""               # what a reasoning model thought first, see LLMResult
     tool: str | None = None          # None for an answer or an unparseable reply
     args: dict = field(default_factory=dict)
     observation: str = ""            # what the model was told (cut to _TRACE_CHARS)
@@ -506,6 +507,29 @@ def _unsearched_note(unsearched: dict[str, str]) -> str:
 _ANSWER = re.compile(r'"answer"\s*:\s*"(.*)"\s*\}', re.DOTALL)
 _ESCAPE = re.compile(r'\\(["\\/nt])')
 
+# DeepSeek's own way to write a tool call, which it sometimes uses instead of
+# our JSON: <｜DSML｜invoke name="..."> with a <｜DSML｜parameter name="..."
+# string="true">...</｜DSML｜parameter> per argument.  The bars and spaces vary.
+_DSML_CALL = re.compile(r'<[｜|\s]*DSML[｜|\s]*invoke\s+name="([^"]+)"\s*>(.*?)(?=<[｜|\s]*DSML[｜|\s]*invoke\b|\Z)', re.DOTALL)
+_DSML_ARG = re.compile(
+    r'<[｜|\s]*DSML[｜|\s]*parameter\s+name="([^"]+)"([^>]*)>(.*?)</[｜|\s]*DSML[｜|\s]*parameter\s*>', re.DOTALL)
+
+
+def _dsml_action(text: str) -> dict | None:
+    """The first tool call written in DeepSeek's own markup, in our format."""
+    if not (call := _DSML_CALL.search(text)) or "{" in text[:call.start()]:
+        return None
+    args = {}
+    for name, attrs, value in _DSML_ARG.findall(call[2]):
+        args[name] = value.strip()
+        if 'string="false"' in attrs:
+            try:
+                args[name] = json.loads(value)
+            except json.JSONDecodeError:
+                pass     # not JSON after all: keep the text
+    inside = args.get("args")
+    return {"tool": call[1], "args": inside if isinstance(inside, dict) else args}
+
 
 def parse_action(text: str) -> dict:
     """The JSON object in the model's reply.
@@ -515,6 +539,8 @@ def parse_action(text: str) -> dict:
     strict=False accepts real line breaks inside a string, which models write
     in longer answers although JSON wants them as \\n.
     """
+    if call := _dsml_action(text):
+        return call
     decoder = json.JSONDecoder(strict=False)
     start = text.find("{")
     while start != -1:
@@ -646,10 +672,9 @@ async def run_agent(
             step.error = f"LLM error {exc.status_code}: {exc.detail}"
             await emit(step_done_event(step))
             return result("", "llm_error")
-        step.usage = reply.usage
+        step.usage, step.thinking = reply.usage, reply.thinking
         usage = _add(usage, reply.usage)
-        # Only the reply text goes back into the history.  (A reasoning
-        # model's hidden reasoning never reaches us: llm.py keeps content only.)
+        # Only the reply text goes back into the history, not the thinking.
         messages.append({"role": "assistant", "content": reply.text})
 
         try:
@@ -713,7 +738,7 @@ async def run_agent(
                 rescue.error = f"LLM error {exc.status_code}: {exc.detail}"
                 await emit(step_done_event(rescue))
                 return result("", stop_reason)
-            rescue.usage = reply.usage
+            rescue.usage, rescue.thinking = reply.usage, reply.thinking
             usage = _add(usage, reply.usage)
             answer = _rescue_text(reply.text)
             if not answer:
@@ -811,7 +836,7 @@ def step_done_event(step: AgentStep) -> dict:
 def step_to_dict(step: AgentStep) -> dict:
     """An AgentStep as plain JSON (token usage flattened)."""
     return {
-        "step": step.step, "thought": step.thought, "tool": step.tool,
+        "step": step.step, "thought": step.thought, "thinking": step.thinking, "tool": step.tool,
         "args": step.args, "observation": step.observation, "error": step.error,
         "prompt_tokens": step.usage.prompt_tokens,
         "completion_tokens": step.usage.completion_tokens,
