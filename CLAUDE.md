@@ -179,8 +179,9 @@ which runs four steps an eval harness or agent loop can also call alone:
    enough; else the model calls `search_documents` in its own words, at most
    `CHAT_MAX_STEPS` calls. No web tools and no researchers here: those are
    Research. `_check_sources` is the sources-only rule in code: an answer that
-   cites nothing goes back to the model once, and one that cites only sources
-   that don't exist becomes `NOT_FOUND`. The LLM is `llm.chat_with_usage` → `LLMResult(text, usage)`. Backend
+   cites nothing or a number that doesn't exist goes back to the model once,
+   and one that still cites only sources that don't exist becomes `NOT_FOUND`.
+   The LLM is `llm.chat_with_usage` → `LLMResult(text, usage)`. Backend
    is `ollama` or `openai_compatible`, fixed by `LLM_PROVIDER` at deploy time
    (`openai_compatible` covers OpenAI, Claude via Anthropic's
    OpenAI-compatible endpoint, Grok, Groq, DeepSeek, GitHub Models, etc.,
@@ -223,7 +224,12 @@ of a call that gave a result is refused. A reasoning model's thinking
 (`LLMResult.thinking`, "" for other models) is kept in each step for the trace
 only: it is never sent back to the model, saved or used as a source. JSON in the
 reply rather than a provider's native tool calling, so it works with every
-backend `llm.py` supports. Tools: `search_documents`
+backend `llm.py` supports. On Ollama the loop's calls run inside
+`llm.agent_reply`, which enforces that JSON (`agent.reply_schema`) and caps the
+reply at `OLLAMA_AGENT_MAX_TOKENS`, with one retry without thinking; Ollama
+calls outside it have no cap. Two empty replies in a row end the run with an
+error. Passages get weekdays added to their dates (`weekdays.py`) in what the
+models and judges read, never in a citation's `text`. Tools: `search_documents`
 (`chat_pipeline.retrieve_documents`, the document half of `retrieve`, split
 out so both share it) and, when the request sets `web_search: true`,
 `web_search` and `read_page`. `read_page` (`web_pages.py` has its helpers)

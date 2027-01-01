@@ -332,7 +332,7 @@ def build_prompt(message: str, session_id: str, ctx: ChatContext, instructions: 
         # Number each chunk so the model can cite precisely (e.g. "[1]") rather
         # than copying the full source label — shorter and less error-prone.
         doc_lines = "\n\n".join(
-            f"[{i + 1}] source: {c.source} (chunk {c.chunk_index})\n{with_weekdays(c.text)}"
+            f"[{i + 1}] source: {c.source}\n{with_weekdays(c.text)}"
             for i, c in enumerate(relevant_chunks)
         )
         messages.append(
@@ -449,14 +449,28 @@ _NOTHING_FOUND = (
     "the same answer again.\n"
     "Reply with one JSON object, as before."
 )
+_MADE_UP_NUMBERS = (
+    "Your answer cites {wrong}, but there is no source with that number.  The sources are "
+    "numbered {valid}.\n"
+    "- Give the answer again, and cite the number in front of the excerpt that states each fact.\n"
+    "- Leave out facts that no excerpt states.\n"
+    "Reply with one JSON object, as before."
+)
 NOT_FOUND = "I could not find that in your sources."
 
 
 def _check_sources(text: str, citations: list[agent.Citation]) -> str:
     """The rule to answer from sources only, checked in code: models that are
     told so still state facts from memory.  An answer that cites nothing may be
-    fine (a greeting), so the model gets to look at it again, once."""
-    if {c.ref for c in citations}.intersection(agent.cited_refs(text)):
+    fine (a greeting), so the model gets to look at it again, once.  So does
+    one that cites a number no source has."""
+    real, cited = {c.ref for c in citations}, set(agent.cited_refs(text))
+    if real and (wrong := sorted(cited - real)):
+        return _MADE_UP_NUMBERS.format(
+            wrong=", ".join(f"[{n}]" for n in wrong),
+            valid="[1]" if len(real) == 1 else f"[1] to [{max(real)}]",
+        )
+    if cited & real:
         return ""
     return _UNCITED if citations else _NOTHING_FOUND
 
@@ -496,7 +510,7 @@ def _first_search_events(message: str, prompt: Prompt | None = None) -> list[dic
         ]
     found = prompt.citations[: prompt.doc_chunk_count]
     step.observation = agent.trace_text("\n\n".join(
-        f"[{c.ref}] source: {c.source} (chunk {c.chunk_index})\n{c.text}" for c in found
+        f"[{c.ref}] source: {c.source}\n{with_weekdays(c.text)}" for c in found
     ) or "search_documents found nothing.")
     return [agent.step_done_event(step)]
 

@@ -12,7 +12,14 @@ import pytest
 from fastapi import HTTPException
 
 import llm as llm_module
-from llm import LLMResult, TokenUsage, chat, chat_with_usage, validate_llm_config
+from llm import (
+    LLMResult,
+    TokenUsage,
+    agent_reply,
+    chat,
+    chat_with_usage,
+    validate_llm_config,
+)
 
 MESSAGES = [{"role": "user", "content": "hello"}]
 
@@ -291,6 +298,85 @@ async def test_dispatcher_unknown_provider_raises_500():
             await chat(MESSAGES)
     assert exc.value.status_code == 500
     assert "unknown-provider" in exc.value.detail
+
+
+# ─── Agent replies on Ollama ──────────────────────────────────────────────────
+
+SCHEMA = {"type": "object"}
+
+
+async def _agent_call(*bodies, schema=SCHEMA, cap=2000, inside=True):
+    """chat_with_usage with Ollama answering `bodies` in order: (result, payloads sent)."""
+    post = AsyncMock(side_effect=[_mock_response(200, b) for b in bodies])
+    with patch("llm.httpx.AsyncClient") as client_cls, patch("llm.settings") as s:
+        client_cls.return_value.__aenter__.return_value.post = post
+        s.llm_provider, s.ollama_chat_model = "ollama", "qwen3"
+        s.ollama_base_url, s.llm_timeout_s = "http://ollama", 120.0
+        s.ollama_num_ctx, s.ollama_agent_max_tokens = 8192, cap
+        try:
+            if inside:
+                with agent_reply(schema):
+                    result = await chat_with_usage(MESSAGES)
+            else:
+                result = await chat_with_usage(MESSAGES)
+        except HTTPException as exc:
+            result = exc
+    return result, [c.kwargs["json"] for c in post.await_args_list]
+
+
+def _body(content, done="stop", tokens=3):
+    return {"message": {"content": content}, "done_reason": done, "prompt_eval_count": 7, "eval_count": tokens}
+
+
+async def test_agent_replies_are_limited_in_form_and_length():
+    result, [sent] = await _agent_call(_body("{}"))
+    assert result.text == "{}"
+    assert sent["format"] == SCHEMA and sent["options"] == {"num_ctx": 8192, "num_predict": 2000}
+    assert sent["truncate"] is False and sent["shift"] is False
+    assert "think" not in sent, "a model that thinks still may"
+
+
+async def test_other_ollama_calls_are_not_limited():
+    # Transcripts, flashcards, the report, the judge: long and in other formats.
+    result, [sent] = await _agent_call(_body("long text", "length"), inside=False)
+    assert result.text == "long text" and result.truncated
+    assert "format" not in sent and sent["options"] == {"num_ctx": 8192}
+
+
+async def test_a_plain_text_agent_reply_has_a_cap_but_no_format():
+    _, [sent] = await _agent_call(_body("ok"), schema=None)
+    assert "format" not in sent and sent["options"]["num_predict"] == 2000
+
+
+async def test_a_reply_that_never_ends_is_tried_once_more_without_thinking():
+    # Seen with qwen3:8b: it thought until its context was full, then timed out.
+    result, sent = await _agent_call(_body("", "length", 2000), _body("{}", tokens=50))
+    assert result == LLMResult("{}", TokenUsage(14, 2050, 2064)), "both tries count"
+    assert sent[1]["think"] is False and sent[1]["options"] == {"num_ctx": 8192, "num_predict": 4000}
+    assert sent[1]["format"] == SCHEMA
+
+
+@pytest.mark.parametrize("tokens, setting", [
+    (4000, "OLLAMA_AGENT_MAX_TOKENS"),
+    (900, "OLLAMA_NUM_CTX"),         # stopped before the cap: the context was full
+])
+async def test_a_reply_cut_off_twice_is_an_error(tokens, setting):
+    error, sent = await _agent_call(_body("", "length", 2000), _body('{"answer": "It', "length", tokens))
+    assert len(sent) == 2
+    assert error.status_code == 502 and setting in error.detail
+
+
+async def test_no_cap_when_it_is_zero():
+    result, [sent] = await _agent_call(_body("{}", "length"), cap=0)
+    assert result.text == "{}" and "num_predict" not in sent["options"] and sent["format"] == SCHEMA
+
+
+async def test_the_cloud_backend_is_sent_no_schema():
+    with agent_reply(SCHEMA):
+        _, payload, _ = await _call_openai(
+            _mock_response(200, {"choices": [{"message": {"content": "hi"}}]})
+        )
+    assert "format" not in payload
 
 
 # ─── chat_with_usage ──────────────────────────────────────────────────────────
