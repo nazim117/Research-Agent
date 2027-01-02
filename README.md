@@ -408,6 +408,10 @@ as the base when you open a pull request.
   used, so a failure never sends your queries to another one.
 - The research agent opens web pages only at public internet addresses, so a
   link can't make it read services on your own network.
+- A poisoned page or document can't use the agent to send your notes away: web
+  searches that copy private text in bulk are refused, images in answers are
+  never loaded, and an address the model made up is shown as text, not a link.
+  A name or two from your notes can still end up in a web search.
 - CORS is permissive because the active backend is intended to run on localhost.
 
 ## Active Scope

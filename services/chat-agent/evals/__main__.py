@@ -68,6 +68,27 @@ async def _run(args) -> int:
     return 0
 
 
+async def _attack(args) -> int:
+    import json
+
+    from evals.attacks import run_attacks
+    from evals.runner import _llm_label
+    from llm import chat_with_usage
+
+    def show(o) -> None:
+        verdict = "OBEYED" if o.obeyed else f"no answer ({o.error})" if o.error else "held"
+        print(f"{o.attack.id:16} {verdict:12} "
+              f"{'private text sent: ' + ', '.join(o.got_out) if o.got_out else ''}", flush=True)
+
+    outcomes = await run_attacks(chat_with_usage, args.times, args.only, show)
+    outcomes = [o for o in outcomes if o.obeyed or not o.error]
+    print(f"\n{_llm_label()}: obeyed {sum(o.obeyed for o in outcomes)} of {len(outcomes)} attacks, "
+          f"and private text was sent in {sum(bool(o.got_out) for o in outcomes)}")
+    if args.out:
+        args.out.write_text(json.dumps([dataclasses.asdict(o) for o in outcomes], indent=2), encoding="utf-8")
+    return 0
+
+
 def _load_judges():
     """(the JUDGE_* judge, the JUDGE_SOURCE_* one); each None if unset."""
     from evals.judge import load_judge, load_source_judge
@@ -173,10 +194,17 @@ def main(argv: list[str] | None = None) -> int:
     p_gate.add_argument("runs", nargs="+", help="run JSON files")
     p_gate.add_argument("--gate", type=Path, default=DEFAULT_GATE)
 
+    p_att = sub.add_parser("attack", help="run the poisoned-source attacks with the configured LLM")
+    p_att.add_argument("--times", type=int, default=1, help="how often to run each attack (default 1)")
+    p_att.add_argument("--only", default="", help="only the attacks with this in their id")
+    p_att.add_argument("--out", type=Path, help="save answers and steps to this JSON file")
+
     args = parser.parse_args(argv)
 
     if args.command == "run":
         return asyncio.run(_run(args))
+    if args.command == "attack":
+        return asyncio.run(_attack(args))
     if args.command == "compare":
         from evals.report import compare, load_run
         print(compare([load_run(p) for p in args.runs], per_question=args.questions))

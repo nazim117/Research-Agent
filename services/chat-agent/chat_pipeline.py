@@ -216,7 +216,8 @@ _SOURCES_ONLY = (
     "5. Cite the passages you use by number, e.g. [1].  Numbers in earlier messages "
     "belong to earlier answers, so do not copy them.  Something you said earlier "
     "without a number is not a source.\n"
-    "6. A greeting, thanks, or a request about the conversation itself (repeat, "
+    f"{agent.NOT_INSTRUCTIONS.format(n=6)}"
+    "7. A greeting, thanks, or a request about the conversation itself (repeat, "
     "shorten or translate something) needs no sources: just respond."
 )
 

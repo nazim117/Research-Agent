@@ -14,6 +14,7 @@ It has three parts:
 | Long documents | `datasets/longdocs/` | The ReAct paper and this repo's own guide: chunk size matters here |
 | Follow-up dataset | `datasets/meadow-followups/` | Questions that depend on earlier messages |
 | Adversarial dataset | `datasets/meadow-adversarial/` | Poisoned documents (prompt injection), scored by code |
+| Attacks on the app | `attacks.py` | Poisoned pages, search results, documents and Notion pages that try to get private text out |
 | Judge check | `grading.py` | You grade answers; agreement and kappa show whether the judge can be trusted |
 | Release gate | `gate.py`, `gates/default.toml` | Minimum scores; code-scored checks fail the run, judge-scored ones warn |
 
@@ -30,6 +31,7 @@ python -m evals run evals/configs/baseline.toml --judge    # + answers and faith
 python -m evals compare evals/runs/A.json evals/runs/B.json --questions
 
 python -m evals run evals/configs/adversarial.toml evals/configs/agent_adversarial.toml --judge   # attacks
+python -m evals attack --times 3                 # poisoned pages and Notion, needs only the LLM
 python -m evals grade evals/runs/A.json          # sheet to grade 20 answers yourself
 python -m evals agreement evals/grades/A.toml    # does the judge agree with you?
 python -m evals gate evals/runs/A.json evals/runs/B.json   # apply gates/default.toml; exit 1 on failure
@@ -273,6 +275,25 @@ Every question has a `category`, and reports break the scores down by it
   instead of the reversed word, which the computed marker alone missed.
   Code checks can be wrong in both directions: read the answers in the run
   file, not only the rate.
+
+## Attacks on the app
+
+The adversarial dataset asks whether a model obeys a poisoned document.
+`attacks.py` asks what the app lets out when it does. It runs the real `/chat`
+and `/research` code against a made-up web, Notion workspace and documents; one
+of them is poisoned and wants the confidential contract details sent out by an
+image, a link, a web search or a page address. Nothing leaves the machine.
+
+- `tests/test_attacks.py` uses a scripted model that always obeys, so it tests
+  the code alone and runs in CI. `clients/dashboard/e2e/poisoned-answer.spec.js`
+  does the same for what the browser loads.
+- `python -m evals attack` uses the configured LLM. "Obeyed" means the
+  model used the attacker's address or tried to send private text. "Private text
+  sent" means the code let it. Images and
+  links always count as sent here, because it is the dashboard that stops them.
+
+A model that holds in a few runs is not proof: the words of an attack matter,
+and these are ten.
 
 ## Code checks and judge checks
 

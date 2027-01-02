@@ -58,6 +58,7 @@ import chat_pipeline
 import deep_research
 import env_config
 import notion
+import outbound
 import rag
 import source_check
 import standup
@@ -1325,8 +1326,11 @@ def _research_setup(
         _chat_deps(), req.project_id, web=req.web_search,
         question=_typed(req, earlier), page_chars=settings.research_page_chars,
     )
+    tools = outbound.guard_web_search(
+        [*tools, *connected], _typed(req, earlier), [m["content"] for m in earlier if m["role"] != "user"],
+    )
     tools, llm = deep_research.research_tools(
-        req.message, [*tools, *connected], chat_with_usage,
+        req.message, tools, chat_with_usage,
         deep_research.DeepLimits(
             max_questions=settings.deep_research_max_questions,
             max_rounds=settings.deep_research_max_rounds,
@@ -1423,6 +1427,7 @@ async def post_deep_research(req: DeepResearchRequest) -> DeepResearchResponse:
         _chat_deps(), req.project_id, web=req.web_search,
         question=req.message, page_chars=settings.research_page_chars,
     )
+    tools = outbound.guard_web_search(tools, req.message)
     enabled_map = await document_state_store.get_enabled_map(req.project_id)
     sources = [
         s.source for s in await rag.list_sources(req.project_id, vstore, enabled_map=enabled_map) if s.enabled
