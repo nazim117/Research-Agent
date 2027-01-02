@@ -23,6 +23,40 @@ function sourceKind(citation) {
   return isWeb(citation) ? 'Web result' : citation.source;
 }
 
+// Links and images in a reply.  A poisoned source can talk the model into an
+// address that carries the user's notes (https://evil.example/?d=<notes>).  An
+// image sends them as soon as it loads, a link when it is clicked, and browsers
+// may look up a link's host before that.  So no image is ever loaded (index.html
+// forbids it too), and only an address that a source contains as it stands is a
+// link: the model can't have put anything in it.  Others are shown as text.
+function isFromSource(url, citations) {
+  let plain = url;
+  try { plain = decodeURI(url); } catch { /* not valid encoding: compare as it is */ }
+  return /^https?:\/\//i.test(url)
+    && (citations ?? []).some(c => [c.source, c.text].some(t => t?.includes(url) || t?.includes(plain)));
+}
+
+function hostOf(url) {
+  try { return new URL(url).host; } catch { return url; }
+}
+
+function AnswerLink({ url, label, children, citations }) {
+  if (url.startsWith('#')) return <a href={url}>{children}</a>;   // a footnote
+  if (!isFromSource(url, citations)) {
+    return <span data-testid="unlinked">{children}{url && !label.includes(url) && ` (${url})`}</span>;
+  }
+  const host = hostOf(url);
+  return (
+    <>
+      <a href={url} target="_blank" rel="noreferrer" title={url}>{children}</a>
+      {!label.includes(host) && ` (${host})`}
+    </>
+  );
+}
+
+// The plain text of a markdown element.
+const textOf = node => node.value ?? (node.children ?? []).map(textOf).join('');
+
 // A reply whose [N] markers open the passage they cite.
 export function CitedMarkdown({ text, citations, onOpen }) {
   const { plugins, components } = useMemo(() => {
@@ -36,6 +70,12 @@ export function CitedMarkdown({ text, citations, onOpen }) {
           <div className="table-scroll" tabIndex={0} role="region" aria-label="Table">
             <table>{children}</table>
           </div>
+        ),
+        a: ({ node, href = '', children }) => (
+          <AnswerLink url={href} label={textOf(node)} citations={citations}>{children}</AnswerLink>
+        ),
+        img: ({ src = '', alt = '' }) => (
+          <AnswerLink url={src} label={alt} citations={citations}>{alt || 'image'}</AnswerLink>
         ),
         'citation-ref': ({ node }) => {
           const citation = byRef.get(node.properties.refNumber);

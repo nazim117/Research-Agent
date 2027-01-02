@@ -69,6 +69,7 @@ python -m evals run evals/configs/broad_{agent,research,deep}.toml --judge --que
 python -m evals compare evals/runs/A.json evals/runs/B.json
 python -m evals run evals/configs/adversarial.toml evals/configs/agent_adversarial.toml --judge  # prompt injection
 python -m evals run evals/configs/followups{,_chat,_agent}.toml --judge --questions  # questions that need earlier messages
+python -m evals attack   # poisoned pages, documents and Notion against the whole app; needs only the LLM
 python -m evals grade evals/runs/A.json && python -m evals agreement evals/grades/A.toml  # judge vs human
 python -m evals run evals/configs/chat{,_500,_top6,_large,_xlarge}.toml --dataset evals/datasets/longdocs/dataset.toml --judge  # chunk size
 JUDGE_PROVIDER=ollama JUDGE_MODEL=qwen3:8b python -m evals rejudge evals/runs/A.json  # same answers, other judge
@@ -333,7 +334,7 @@ the swappable `Chunker` / `Retriever` protocols), `chat_pipeline.py` (the
 `/chat` steps above), `agent.py` (the `/research` loop), `deep_research.py`
 (`/research/deep`), `web_tools.py`
 (`web_search`, `web_fetch`), `fetch_guard.py` (public addresses only),
-`web_pages.py` (`read_page` helpers), `connections.py` (MCP client and
+`web_pages.py` (`read_page` helpers), `outbound.py` (what web searches may contain), `connections.py` (MCP client and
 sign-in), `notion.py` (its agent tools), `llm.py` (provider
 dispatch, plus the `LLM_MAX_TOKENS` / `LLM_TIMEOUT_S` limits), `transcript.py`, `flashcards.py`,
 `source_check.py`, `document_state.py`, `briefing.py` / `standup.py` (LLM-generated summaries),
@@ -355,6 +356,25 @@ connects to a checked one, redirects included. Its client must keep
 `trust_env=False`, because httpx sends proxied requests around the guard. Any
 new code that opens a URL the user or a model supplied should use
 `PublicOnlyTransport` too.
+
+### Poisoned sources
+
+Assume the model obeys a poisoned page, document or Notion page, and close the
+ways out in code. There are four: an address it opens (`UrlAllowlist`), a web
+search (`outbound.py`), and an image or a link in the answer (`AnswerLink` in
+`Citations.jsx`, plus the image rule in `index.html`).
+
+`outbound.guard_web_search` wraps all tools of a run: what the documents and
+Notion return is private, what the user typed and the web returned is not. It
+refuses a query that copies private text in bulk (a long number, or more than
+three names), and after that any private name for the rest of the run. Up to three
+names still get through before a refusal, on purpose. Give it every tool
+of the run, and wrap before `research_tools`, so that researchers are covered.
+
+The dashboard never loads an image from an answer, and makes an address a link
+only when a source contains it exactly. Render model text with `CitedMarkdown`,
+never with a bare `ReactMarkdown`. `evals/attacks.py` holds the attacks; a new
+tool that sends anything out needs one.
 
 ### Settings & Setup Wizard (`clients/dashboard/src/settings/`, `src/wizard/`)
 

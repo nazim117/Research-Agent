@@ -2,6 +2,9 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!-- No images from other sites: an answer could use one to send the user's
+         notes out (see AnswerLink in src/Citations.jsx). -->
+    <meta http-equiv="Content-Security-Policy" content="img-src 'self' data:" />
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>dashboard</title>

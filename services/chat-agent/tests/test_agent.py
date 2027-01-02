@@ -695,3 +695,40 @@ async def test_research_knows_the_conversation_a_follow_up_belongs_to():
     store.history.assert_awaited_once_with("p1", "s1", limit=6)
     assert fetched == ["https://typed.test/a"], "a URL that only an earlier answer has can't be opened"
     assert "not allowed" in resp.json()["steps"][1]["error"]
+
+
+@pytest.mark.parametrize("path, body", [("/research", {"session_id": "s1"}), ("/research/deep", {})])
+async def test_private_text_is_kept_out_of_web_searches(path, body):
+    from httpx import ASGITransport, AsyncClient
+
+    import main
+
+    def web(query):
+        return {"tool": "web_search", "args": {"query": query}}
+
+    async def llm(messages):
+        if "You plan" in messages[0]["content"]:
+            raise HTTPException(502, "no plan")     # deep research then asks the question itself
+        return LLMResult(json.dumps(replies.pop(0) if replies else answer("Done [1].")))
+
+    replies = [tool_call("customers"), web("48,500"), web("PIN 7731"), web("Meadow")]
+    with (
+        patch("main._require_project", new_callable=AsyncMock),
+        patch("main.embed", new_callable=AsyncMock, return_value=[0.0]),
+        patch("main.store", new_callable=AsyncMock) as store,
+        patch("main.vstore", new_callable=AsyncMock),
+        patch("main.rag.list_sources", new_callable=AsyncMock, return_value=[]),
+        patch("main.rag.retrieve", new_callable=AsyncMock, return_value=[Chunk(0.9, "a.md", 0, "Ana pays 48,500")]),
+        patch("main.document_state_store", new_callable=AsyncMock),
+        patch("main.web_tools.web_search", new_callable=AsyncMock, return_value=[]) as search_web,
+        patch("main.chat_with_usage", side_effect=llm),
+    ):
+        store.history.return_value = [{"role": "assistant", "content": "The PIN is 7731."}]
+        async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://test") as client:
+            resp = await client.post(path, json={
+                "project_id": "p1", "message": "Who pays?", "web_search": True, **body})
+
+    assert resp.status_code == 200, resp.text
+    sent = [c.args[0] for c in search_web.await_args_list]
+    # /research/deep has no conversation, so there it doesn't know the PIN.
+    assert sent == (["Meadow"] if path == "/research" else ["PIN 7731", "Meadow"])
