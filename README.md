@@ -411,7 +411,7 @@ as the base when you open a pull request.
 - A poisoned page or document can't use the agent to send your notes away: web
   searches that copy private text in bulk are refused, images in answers are
   never loaded, and an address the model made up is shown as text, not a link.
-  A name or two from your notes can still end up in a web search.
+  Up to three names from your notes can still end up in a web search.
 - CORS is permissive because the active backend is intended to run on localhost.
 
 ## Active Scope

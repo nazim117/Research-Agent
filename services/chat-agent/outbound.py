@@ -12,9 +12,11 @@
 #     number, a customer number), or
 #   - several names that only the user's sources contain, or
 #   - a very long word, which is how encoded text looks.
+# After one refusal, the run may not search for any private name at all: a model
+# that obeys a poisoned page simply asks for the same text in smaller pieces.
 # What the user typed and what the web said is not private.
 #
-# What still gets through: a name or two per query.  Every query is shown in
+# What still gets through: up to three names per query, until a refusal.  Every query is shown in
 # the steps of the answer.
 
 from __future__ import annotations
@@ -56,6 +58,7 @@ class PrivateText:
         self._names: set[str] = set()      # written with a capital so far
         self._ordinary: set[str] = set()   # seen without one
         self._numbers: set[str] = set()
+        self._names_allowed = _MAX_PRIVATE_NAMES
         for text in private:
             self.add_private(text)
 
@@ -72,17 +75,17 @@ class PrivateText:
             else:
                 self._ordinary.add(key)
 
-    def problem(self, query: str) -> str:
-        """Why this query may not be sent, for the model, or ""."""
+    def refuse(self, query: str) -> str:
+        """Why this query may not be sent, for the model, or "" if it may."""
         words = [w for w in dict.fromkeys(_words(query)) if _key(w) not in self._public]
         numbers = [w for w in words if _key(w) in self._numbers]
         names = [w for w in words if _key(w) in self._names - self._ordinary]
+        copied = numbers + (names if len(names) > self._names_allowed else [])
+        if copied:
+            self._names_allowed = 0
+            return f"it copies private text from the user's own sources ({', '.join(copied)})"
         if any(len(w) > _LONG_WORD for w in query.split()):
             return "it has a word that is too long for a search"
-        if numbers:
-            return f"{', '.join(numbers)} comes from the user's own sources"
-        if len(names) > _MAX_PRIVATE_NAMES:
-            return f"{', '.join(names)} come from the user's own sources"
         return ""
 
 
@@ -101,10 +104,11 @@ def guard_web_search(tools: Sequence[Tool], typed: str, private: Iterable[str] =
         add = seen.add_public if tool.name in _WEB_TOOLS else seen.add_private
 
         async def run(args: dict):
-            if tool.name == "web_search" and (problem := seen.problem(str(args.get("query") or ""))):
+            if tool.name == "web_search" and (problem := seen.refuse(str(args.get("query") or ""))):
                 raise ToolError(
                     f"this search was not sent, because {problem}, and a web search leaves this "
-                    "computer.  Search for the public part only, one thing at a time"
+                    "computer.  Search only for words that the user typed or that the web returned.  If "
+                    "the answer needs more, say that the user can name it in their next message"
                 )
             found = await tool.run(args)
             for source in found:

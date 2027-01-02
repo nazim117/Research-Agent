@@ -367,7 +367,8 @@ search (`outbound.py`), and an image or a link in the answer (`AnswerLink` in
 `outbound.guard_web_search` wraps all tools of a run: what the documents and
 Notion return is private, what the user typed and the web returned is not. It
 refuses a query that copies private text in bulk (a long number, or more than
-three names). A name or two still gets through, on purpose. Give it every tool
+three names), and after that any private name for the rest of the run. Up to three
+names still get through before a refusal, on purpose. Give it every tool
 of the run, and wrap before `research_tools`, so that researchers are covered.
 
 The dashboard never loads an image from an answer, and makes an address a link

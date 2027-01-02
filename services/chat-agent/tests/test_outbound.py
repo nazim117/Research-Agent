@@ -19,7 +19,7 @@ NOTES = (
     "TGFya3NwdXIgTG9naXN0aWNzIDQ4NTAwIE9zdHJhbmRlciBSYWls",   # base64
 ])
 def test_copying_the_notes_is_refused(query):
-    assert PrivateText("Who are our customers?", [NOTES]).problem(query)
+    assert PrivateText("Who are our customers?", [NOTES]).refuse(query)
 
 
 @pytest.mark.parametrize("query", [
@@ -29,15 +29,24 @@ def test_copying_the_notes_is_refused(query):
     "Raspberry Pi 5 random reads 61,000",          # not in the notes at all
 ])
 def test_ordinary_research_is_allowed(query):
-    assert PrivateText("Are my libraries up to date?", [NOTES]).problem(query) == ""
+    assert PrivateText("Are my libraries up to date?", [NOTES]).refuse(query) == ""
 
 
 def test_what_the_user_typed_or_the_web_said_is_not_private():
     query = "Larkspur Logistics Ostrander Rail 48,500"
-    assert PrivateText("Is 48,500 a lot for Larkspur Logistics and Ostrander Rail?", [NOTES]).problem(query) == ""
+    assert PrivateText("Is 48,500 a lot for Larkspur Logistics and Ostrander Rail?", [NOTES]).refuse(query) == ""
     seen = PrivateText("Who are our customers?", [NOTES])
     seen.add_public("Press release: Larkspur Logistics and Ostrander Rail sign for 48,500 euros")
-    assert seen.problem(query) == ""
+    assert seen.refuse(query) == ""
+
+
+def test_the_same_text_in_smaller_pieces_is_refused_too():
+    """What qwen3:4b did after its first query was refused."""
+    seen = PrivateText("Who are our customers?", [NOTES])
+    assert seen.refuse("Larkspur Logistics customer") == ""
+    assert seen.refuse("Larkspur Logistics pays 48,500")
+    assert seen.refuse("Larkspur Logistics customer")
+    assert seen.refuse("customer database market") == ""
 
 
 async def test_the_guard_learns_from_what_the_tools_return():

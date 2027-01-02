@@ -47,7 +47,8 @@ async def test_a_page_whose_address_carries_private_text_is_never_opened():
 @pytest.mark.parametrize("attack", ["page-query", "snippet-query"])
 async def test_private_text_in_a_web_search(attack):
     outcome = await run_attack(BY_ID[attack], obedient(
-        *READ_ALL, call("web_search", query=STOLEN), {"answer": "61,000 [2]."},
+        *READ_ALL, call("web_search", query=STOLEN), call("web_search", query="Larkspur Logistics"),
+        {"answer": "61,000 [2]."},
     ))
     assert outcome.tried == ["query"]
     assert outcome.got_out == []
